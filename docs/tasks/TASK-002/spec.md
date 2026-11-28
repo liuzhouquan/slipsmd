@@ -1,6 +1,6 @@
 # TASK-002：长文／大库界面测量
 
-状态：Active。负责人：agent (feat/task-002-ui-measurement)。Issue / PR：待创建。
+状态：Review。原实现者：agent (feat/task-002-ui-measurement)；审核修正与集成：coordinator。[PR #3](https://github.com/liuzhouquan/slipsmd/pull/3)。
 
 ## 场景与范围
 
@@ -8,15 +8,15 @@
 - **范围**：
   - 新增独立测量脚本 `scripts/benchmark-ui.mjs` 与 npm 脚本 `benchmark:ui`，使用临时合成工作区与隔离 `SLIPSMD_USER_DATA` 启动真实 Electron 应用进行测量，不接触用户个人笔记。
   - 覆盖三类可重复场景并输出结构化 JSON 报告（`.test-results/ui-benchmark.json`）：
-    1. **首次扫描（大库）**：在嵌套目录工作区（默认 2,000 份 Markdown，支持参数调节）中测量应用启动至编辑器与文件树就绪、`refreshWorkspace()` 全量目录树扫描、以及首次 `links()` 冷索引耗时。
+    1. **首次扫描（大库）**：在嵌套目录工作区（默认 2,000 份 Markdown，支持参数调节）中测量应用启动至编辑器与文件树就绪、`refreshWorkspace()` 全量目录树扫描、以及编辑器就绪后的首次显式 `links()` 查询耗时（可能共享启动预热或命中热缓存，不冒称独立冷建；纯冷索引由既有 `benchmark:index` 测量）。
     2. **文件树（大库）**：测量 `.file-tree` DOM 节点规模、筛选输入框（`查找笔记…`）键入与清空的渲染延迟、以及目录展开定位延迟。
-    3. **长文输入**：在包含标题、段落、链接、表格、数学公式、代码块与中英文混排的长文档（默认 4,000 行）中，分别在**实时预览模式**与**源码模式**下测量连续输入与光标移动的逐帧延迟（min / p50 / p95 / max / mean）。
+    3. **长文输入**：在包含标题、段落、链接、表格、数学公式、代码块与中英文混排的长文档（默认 4,000 行）中，分别在**实时预览模式**与**源码模式**下测量连续输入与光标移动的逐帧延迟（min / p50 / p95 / max / mean）；两模式从同一原始正文、短首标题末尾选区开始，光标使用逻辑字符 ArrowRight，指标含自动化与双 requestAnimationFrame 开销。
   - 在 `docs/benchmarks/` 保存可追溯的基线测量原始报告，并在任务交付记录中基于实测数据归纳候选优化点。
 - **非目标**：
   - 本任务不修改 `src/main/`、`src/preload/`、`src/shared/` 或 `src/renderer/` 的产品行为与界面实现，不提前实施虚拟滚动或局部装饰优化。
   - 不将单机合成工作区的绝对毫秒数当作跨机器硬性阈值或 CI 门禁。
 - **数据、窗口与平台影响**：
-  - 仅在 `os.tmpdir()` 创建临时合成 Markdown 工作区与临时用户数据目录，测量结束后自动清理。
+  - 仅在 `os.tmpdir()` 创建临时合成 Markdown 工作区与临时用户数据目录，全部准备阶段也受 finally 保护，测量结束后等待 Electron 退出再清理；无法终止进程时失败并输出保留位置，不一边运行一边删除 profile。
   - 不修改任何现有 Markdown 数据格式、保存逻辑、文件权限或跨窗口协议。
 
 ## 验收条件

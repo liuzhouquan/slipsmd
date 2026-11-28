@@ -1,29 +1,23 @@
 # TASK-002：进度与交接
 
-- 负责人／审核者：agent（实现者）／待分配（独立审核者）。
-- 状态：Review（待独立审核与 PR 合并）；基于 `origin/main`（`d25644d`）在独立 worktree 开发。
-- 分支／worktree：`feat/task-002-ui-measurement` / `/home/lzq/projects/slipsmd@task-002`。
-- base / 当前 HEAD：`d25644d` / 待提交本地改动（`package.json`、`scripts/benchmark-ui.mjs`、`docs/benchmarks/task002-ui-baseline.json`、`docs/tasks/TASK-002/*`）。
-- Issue / PR / 审核报告：待创建。审查 SHA 放在 PR 描述／评论，避免写入本文件反过来改变被审 HEAD。
+- 原实现者：agent；审核修正／串行集成：coordinator。独立审核按 Standards / Spec 两轴在 PR 记录，不冒充 GitHub Approve。
+- 状态：Review，Done 以 [PR #3](https://github.com/liuzhouquan/slipsmd/pull/3) 实际合并及最终 HEAD 检查为准。
+- 分支／worktree：feat/task-002-ui-measurement / /home/lzq/projects/slipsmd@task-002。
+- 原始 base：d25644d；已合入主线 b8bf2df。实际 HEAD、最终审查与 CI 链接在 PR，避免把审核 SHA 提交回自身。
 
-## 已完成与证据
+## 审核与修正
 
-- **AC-1 / AC-2**：实现 `scripts/benchmark-ui.mjs` 并在 `package.json` 注册 `npm run benchmark:ui`，支持 `notes`（20–10,000）与 `lines`（200–20,000）参数校验、`--packaged` 标志、缺失 `out/main/index.js` 前置失败检查及 `finally` 临时目录清理；在真实 Electron（WSLg）运行并生成 `.test-results/ui-benchmark.json`。
-- **AC-3**：保存 Linux 基线报告 [docs/benchmarks/task002-ui-baseline.json](../../benchmarks/task002-ui-baseline.json)（2,000 篇嵌套笔记、40 个目录、4,013 行 / 82,786 字节长文档）：
-  - **首次扫描**：应用启动至编辑器与文件树就绪 `1539.92 ms`；首次 `links()` 冷索引 `1425.39 ms`（1,190 条反链）；`refreshWorkspace()` `123.85 ms`。
-  - **文件树**：2,000 篇笔记共挂载 `12,360` 个 DOM 元素；筛选 `Note-100` 耗时 `80.45 ms`（11 条可见），清空筛选重挂载耗时 `204.2 ms`，目录展开耗时 `99.16 ms`。
-  - **长文输入与光标移动**：打开 4,013 行文档 `467.5 ms`；实时预览模式输入 `p50 = 66.06 ms / p95 = 101.43 ms / max = 118.18 ms`、光标移动 `p50 = 67.16 ms / p95 = 100.58 ms`；源码模式输入 `p50 = 34.48 ms / p95 = 62.72 ms / max = 90.55 ms`、光标移动 `p50 = 34.54 ms / p95 = 61.9 ms`。
-- **基于实测数据的后续优化候选点**：
-  1. **编辑器实时预览局部装饰（优先级最高）**：`src/renderer/src/editor/preview.ts` 的 `decorations()` 在每次 `tr.docChanged || tr.selection` 时全量扫描 `1..state.doc.lines` 与整棵 `syntaxTree`，导致 4,013 行文档下预览模式的输入与光标移动延迟约为源码模式的两倍（p50 约 +32 ms）。后续可按可见视口范围（`view.visibleRanges`）拆分行内/非块级装饰，或对块级表格/公式范围做增量更新。
-  2. **文件树按需渲染／折叠分支延迟挂载**：`src/renderer/src/components/FileTree.vue` 在目录折叠时仍渲染全部子节点（2,000 篇即 12,360 DOM 节点），导致清空筛选重挂载耗时达 `204.2 ms`。后续可在 `<details>` 未展开且无筛选词时延迟渲染子节点，或在超千篇工作区引入扁平虚拟列表。
-  3. **冷建链接索引与首屏调度**：2,000 篇冷索引 `1425.39 ms` 与启动 `1539.92 ms` 可作为后续大库基准参照，注意与后台异步预热及磁盘缓存评估结合。
-- **未验证项**：Windows 平台 `benchmark:ui` 尚未运行（需在 Windows 环境或 PR CI 中按需补充）。
+原始两轴审核均要求修正：Windows 路径 CSS 解析、finally 未覆盖初始化、未等待关闭就清理、将预热后查询误称冷建、嵌套链接错误和模式正文／选区不一致。已修正，纯原始历史报告保留在 [基线 JSON](../../benchmarks/task002-ui-baseline.json) 的 legacy 字段并标局限；不得再引用旧“两倍”结果归因于特定实现。
 
-## 未完成／阻塞
+准备夹具与输出目录均进入 try/finally，8 个写入者全部完成后处理失败；Electron 超时后终止并等待退出，不能确认退出则失败并保留路径。Windows 选择器不插入路径字面量。根链接与预期 2,189 条 Home 反链、完整 2,000 行文件树均有运行时断言。每组从同一原始正文／首标题末尾开始，源码模式前恢复首行并确认保存与磁盘正文；光标移动使用 ArrowRight。
 
-- 待提交分支、推送并创建 PR，交由独立审核者审核实际 HEAD SHA。
+## 实际验证
 
-## 接手下一步
+- Linux/WSL，隔离 Xvfb :98 的真实 Electron，默认 2,000 笔记／40 目录／4,013 行：npm run benchmark:ui 退出码 0，临时目录及进程已清理，corrected 为实际 JSON。保留 Node／Electron／CPU／OS／视口、测量时间、git HEAD、dirty 标记及脚本 SHA256，不把未提交脚本误称为该旧 HEAD 内已有实现。
+- 本次应用就绪 1,913.93 ms；firstLinkQueryMs 2,242.52 ms（不等于独立冷建）；刷新 165.07 ms。文件树 12,360 元素，筛选 124.37 ms，清空 256.15 ms。
+- 输入 p50：预览 85.64 ms，源码 50.56 ms；逻辑字符移动 p50：预览 83.49 ms，源码 35.15 ms。单机合成负载且包括 IPC／自动化／双帧等待，只作为下一轮 profiler 的候选证据，不能据此确定因果或跨机器性能门槛。先检查预览装饰全量扫描及折叠树 DOM 挂载，再用相同脚本评估优化；冷索引单独用 benchmark:index。
+- format:check、typecheck、npm test（14 文件 107 项）、build 在本 worktree 通过。最终修正后仍需复核格式及独立审核、Windows / Ubuntu 全量 CI；CI 的既有桌面检查不等于执行 benchmark:ui，Windows 新基准尚未实跑。
 
-1. 在 `slipsmd@task-002` 提交当前改动并推送 `feat/task-002-ui-measurement`，创建 PR。
-2. 安排独立审核者按 `docs/tasks/TASK-002/spec.md` 与 `plan.md` 审核实际 HEAD SHA，等待两平台 CI 通过后由协调者 squash 合并。
+## 下一步
+
+将最终修正提交／推送到现有 PR #3，重新审核精确 HEAD；两平台必需 CI 成功且 main 最新后匹配 SHA squash 合并。没有产品源码、依赖或版本变化，回退无数据迁移。总进度由协调者在收尾文档 PR 同步。

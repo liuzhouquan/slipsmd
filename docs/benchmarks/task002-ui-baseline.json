@@ -1,11 +1,62 @@
 {
-  "source": "d25644d",
-  "script": "npm run benchmark:ui",
-  "samples": {
-    "typingKeystrokesPerMode": 20,
-    "cursorMovesPerMode": 15
-  },
-  "linux": {
+  "corrected": {
+    "provenance": {
+      "gitHead": "2ea6ac957f0a639eec29bc5e427de1ef02ed8c09",
+      "dirty": true,
+      "scriptSha256": "7ad1f96eb06e45c66e92f7f9281096fb6c0dc3caa81f630849307c726294f182",
+      "measuredAt": "2026-11-28T12:47:22.212Z"
+    },
+    "environment": {
+      "arch": "x64",
+      "osRelease": "6.18.33.2-microsoft-standard-WSL2",
+      "cpu": "AMD Ryzen 7 5800H with Radeon Graphics",
+      "versions": {
+        "node": "24.22.3",
+        "acorn": "8.18.0",
+        "ada": "4.0.0",
+        "amaro": "1.1.11",
+        "ares": "1.34.9",
+        "brotli": "1.2.0",
+        "cldr": "48.0",
+        "icu": "78.2",
+        "llhttp": "9.4.4",
+        "merve": "1.2.2",
+        "modules": "150",
+        "napi": "10",
+        "nbytes": "0.1.4",
+        "ncrypto": "0.0.1",
+        "nghttp2": "1.70.0",
+        "nghttp3": "",
+        "ngtcp2": "",
+        "openssl": "0.0.0",
+        "simdjson": "4.6.11",
+        "simdutf": "7.7.0",
+        "sqlite": "3.54.1",
+        "tz": "2026e",
+        "undici": "7.30.2",
+        "unicode": "17.0",
+        "uv": "1.52.1",
+        "uvwasi": "0.0.23",
+        "v8": "15.6.75.63-electron.46fec525e2404bf6",
+        "zlib": "1.3.2.1-motley",
+        "zstd": "1.6.0",
+        "electron": "45.5.0",
+        "chrome": "156.0.8078.109"
+      },
+      "viewport": {
+        "width": 1239,
+        "height": 811,
+        "devicePixelRatio": 1
+      }
+    },
+    "methodology": {
+      "typingKeystrokesPerMode": 20,
+      "cursorMovesPerMode": 15,
+      "cursorKey": "ArrowRight",
+      "initialSelection": "End of the first heading",
+      "sameDocumentRestoredBeforeEachMode": true,
+      "firstLinkQuery": "First explicit links() request after editor readiness; may share startup warmup or hit a warm cache. Not a cold-build duration; use benchmark:index for an isolated cold index."
+    },
     "node": "v24.18.0",
     "platform": "linux",
     "packaged": false,
@@ -16,63 +67,147 @@
       "longDocumentBytes": 82786
     },
     "initialScan": {
-      "appReadyMs": 1539.92,
-      "coldLinkIndexMs": 1425.39,
-      "homeBacklinks": 1190,
-      "refreshWorkspaceMs": 123.85
+      "appReadyMs": 1913.93,
+      "firstLinkQueryMs": 2242.52,
+      "homeBacklinks": 2189,
+      "refreshWorkspaceMs": 165.07
     },
     "fileTree": {
       "totalElements": 12360,
       "detailsCount": 40,
       "fileRowsCount": 2000,
-      "filterApplyMs": 80.45,
+      "filterApplyMs": 124.37,
       "filteredRowsCount": 11,
-      "filterClearMs": 204.2,
-      "folderToggleMs": 99.16
+      "filterClearMs": 256.15,
+      "folderToggleMs": 150.7
     },
     "longDocument": {
-      "openMs": 467.5,
-      "switchToSourceMs": 150.05,
-      "switchToPreviewMs": 249.75,
+      "openMs": 2466.14,
+      "switchToSourceMs": 216.86,
+      "switchToPreviewMs": 284.55,
       "livePreview": {
         "mode": "live-preview",
         "typing": {
           "count": 20,
-          "minMs": 49.34,
-          "p50Ms": 66.06,
-          "p95Ms": 101.43,
-          "maxMs": 118.18,
-          "meanMs": 68.32
+          "minMs": 76.53,
+          "p50Ms": 85.64,
+          "p95Ms": 116.44,
+          "maxMs": 139.65,
+          "meanMs": 94.13
         },
         "cursorMove": {
           "count": 15,
-          "minMs": 65.85,
-          "p50Ms": 67.16,
-          "p95Ms": 100.58,
-          "maxMs": 100.58,
-          "meanMs": 73.43
+          "minMs": 81.28,
+          "p50Ms": 83.49,
+          "p95Ms": 122.49,
+          "maxMs": 122.49,
+          "meanMs": 91.05
         }
       },
       "source": {
         "mode": "source",
         "typing": {
           "count": 20,
-          "minMs": 31.83,
-          "p50Ms": 34.48,
-          "p95Ms": 62.72,
-          "maxMs": 90.55,
-          "meanMs": 43.2
+          "minMs": 33.37,
+          "p50Ms": 50.56,
+          "p95Ms": 84.84,
+          "maxMs": 129.26,
+          "meanMs": 59.86
         },
         "cursorMove": {
           "count": 15,
-          "minMs": 32.54,
-          "p50Ms": 34.54,
-          "p95Ms": 61.9,
-          "maxMs": 61.9,
-          "meanMs": 40
+          "minMs": 32.49,
+          "p50Ms": 35.15,
+          "p95Ms": 98.96,
+          "maxMs": 98.96,
+          "meanMs": 48.89
         }
       }
     },
     "scope": "Synthetic desktop UI measurement via Playwright + Electron. Includes IPC and requestAnimationFrame settle; not cross-machine latency guarantees."
+  },
+  "legacyLimitations": [
+    "Historical WSLg run retained verbatim; not directly comparable to the corrected Xvfb run.",
+    "coldLinkIndexMs did not isolate startup warmup and is not a cold-build duration.",
+    "Half of nested generated notes used incorrect relative links.",
+    "Mode comparisons used differing document contents and visual cursor positions; do not use for causal speedup claims."
+  ],
+  "legacy": {
+    "source": "d25644d",
+    "script": "npm run benchmark:ui",
+    "samples": {
+      "typingKeystrokesPerMode": 20,
+      "cursorMovesPerMode": 15
+    },
+    "linux": {
+      "node": "v24.18.0",
+      "platform": "linux",
+      "packaged": false,
+      "workload": {
+        "notes": 2000,
+        "folders": 40,
+        "longDocumentLines": 4013,
+        "longDocumentBytes": 82786
+      },
+      "initialScan": {
+        "appReadyMs": 1539.92,
+        "coldLinkIndexMs": 1425.39,
+        "homeBacklinks": 1190,
+        "refreshWorkspaceMs": 123.85
+      },
+      "fileTree": {
+        "totalElements": 12360,
+        "detailsCount": 40,
+        "fileRowsCount": 2000,
+        "filterApplyMs": 80.45,
+        "filteredRowsCount": 11,
+        "filterClearMs": 204.2,
+        "folderToggleMs": 99.16
+      },
+      "longDocument": {
+        "openMs": 467.5,
+        "switchToSourceMs": 150.05,
+        "switchToPreviewMs": 249.75,
+        "livePreview": {
+          "mode": "live-preview",
+          "typing": {
+            "count": 20,
+            "minMs": 49.34,
+            "p50Ms": 66.06,
+            "p95Ms": 101.43,
+            "maxMs": 118.18,
+            "meanMs": 68.32
+          },
+          "cursorMove": {
+            "count": 15,
+            "minMs": 65.85,
+            "p50Ms": 67.16,
+            "p95Ms": 100.58,
+            "maxMs": 100.58,
+            "meanMs": 73.43
+          }
+        },
+        "source": {
+          "mode": "source",
+          "typing": {
+            "count": 20,
+            "minMs": 31.83,
+            "p50Ms": 34.48,
+            "p95Ms": 62.72,
+            "maxMs": 90.55,
+            "meanMs": 43.2
+          },
+          "cursorMove": {
+            "count": 15,
+            "minMs": 32.54,
+            "p50Ms": 34.54,
+            "p95Ms": 61.9,
+            "maxMs": 61.9,
+            "meanMs": 40
+          }
+        }
+      },
+      "scope": "Synthetic desktop UI measurement via Playwright + Electron. Includes IPC and requestAnimationFrame settle; not cross-machine latency guarantees."
+    }
   }
 }

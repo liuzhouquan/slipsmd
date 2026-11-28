@@ -1,6 +1,6 @@
 # TASK-002：实施计划
 
-基线：origin/main @ `d25644d`。分支／worktree：`feat/task-002-ui-measurement` / `/home/lzq/projects/slipsmd@task-002`。
+原始基线：origin/main @ `d25644d`；审核集成基线：`b8bf2dfc809b73da52cc9abd7bd5ba70282e0f80`。分支／worktree：`feat/task-002-ui-measurement` / `/home/lzq/projects/slipsmd@task-002`。
 
 ## 实施步骤
 
@@ -31,3 +31,7 @@
 ## 回退
 
 - 本任务无任何数据格式变更或持久化状态迁移。若需回退，仅移除 `scripts/benchmark-ui.mjs`、`package.json` 中的 `benchmark:ui` 条目及相关文档即可，对应用功能零影响。
+
+## 审核修正
+
+PR #3 首轮两轴审核指出 Windows CSS 路径转义、初始化清理、冷索引命名、无效嵌套链接及模式输入条件问题。按参数比较属性并使用可访问按钮名称，准备阶段纳入 finally，等待全部 fixture 写入结束后再清理；关闭超时终止并等待进程退出。生成工作区根链接，断言全部笔记挂载及预期反链。两模式验证原始磁盘正文并从同一源码选区开始，源码测量前只恢复被修改的首行。字段改为 firstLinkQueryMs；报告记录实际环境、脚本摘要及 dirty 状态。旧原始报告保留为 legacy 并标注局限，corrected 保存新真实测量。

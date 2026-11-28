@@ -3,6 +3,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { once } from 'node:events'
 
 const args = process.argv.slice(2)
 const packaged = args.includes('--packaged')
@@ -66,57 +69,60 @@ function buildLongMarkdown(targetLines) {
   return { content: chunks.join(''), approxLines: lines }
 }
 
-const temp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-ui-bench-')))
-const work = path.join(temp, 'Workspace')
-const profile = path.join(temp, 'profile')
-await fs.mkdir(work)
-await fs.mkdir(profile)
-
-const folderCount = 20
-const folders = []
-for (let f = 0; f < folderCount; f++) {
-  const dir = path.join(work, 'Folder-' + String(f).padStart(2, '0'))
-  const sub = path.join(dir, 'Sub-' + String(f % 4))
-  await fs.mkdir(sub, { recursive: true })
-  folders.push(dir, sub)
-}
-
-const homePath = path.join(work, 'Home.md')
-const longDocPath = path.join(work, 'LongDocument.md')
-await fs.writeFile(
-  homePath,
-  '# Home\n\n[Long Document](LongDocument.md)\n\n[Note 0](Folder-00/Note-0.md)\n',
-)
-const longDoc = buildLongMarkdown(lineTarget)
-await fs.writeFile(longDocPath, longDoc.content)
-
-let cursor = 0
-const remaining = noteCount - 2
-await Promise.all(
-  Array.from({ length: 8 }, async () => {
-    while (cursor < remaining) {
-      const i = cursor++
-      const folder = folders[i % folders.length]
-      const text = `# Note ${i}\n\nLink to [Home](../Home.md) and [Long](../LongDocument.md).\n`
-      await fs.writeFile(path.join(folder, `Note-${i}.md`), text)
-    }
-  }),
-)
-
-const output = path.join(root, '.test-results')
-await fs.mkdir(output, { recursive: true })
-const env = {
-  ...process.env,
-  SLIPSMD_USER_DATA: profile,
-  SLIPSMD_WORKSPACE: work,
-  SLIPSMD_OPEN_FILE: homePath,
-}
-delete env.ELECTRON_RUN_AS_NODE
-
+const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-ui-bench-'))
 let application
 const errors = []
 
 try {
+  const work = path.join(temp, 'Workspace')
+  const profile = path.join(temp, 'profile')
+  await fs.mkdir(work)
+  await fs.mkdir(profile)
+
+  const folderCount = 20
+  const folders = []
+  for (let f = 0; f < folderCount; f++) {
+    const dir = path.join(work, 'Folder-' + String(f).padStart(2, '0'))
+    const sub = path.join(dir, 'Sub-' + String(f % 4))
+    await fs.mkdir(sub, { recursive: true })
+    folders.push(dir, sub)
+  }
+
+  const homePath = path.join(work, 'Home.md')
+  const longDocPath = path.join(work, 'LongDocument.md')
+  await fs.writeFile(
+    homePath,
+    '# Home\n\n[Long Document](LongDocument.md)\n\n[Note 0](Folder-00/Note-0.md)\n',
+  )
+  const longDoc = buildLongMarkdown(lineTarget)
+  await fs.writeFile(longDocPath, longDoc.content)
+
+  let cursor = 0
+  const remaining = noteCount - 2
+  const writes = await Promise.allSettled(
+    Array.from({ length: 8 }, async () => {
+      while (cursor < remaining) {
+        const i = cursor++
+        const folder = folders[i % folders.length]
+        const text = `# Note ${i}\n\nLink to [Home](/Home.md) and [Long](/LongDocument.md).\n`
+        await fs.writeFile(path.join(folder, `Note-${i}.md`), text)
+      }
+    }),
+  )
+
+  const failedWrite = writes.find((result) => result.status === 'rejected')
+  if (failedWrite) throw failedWrite.reason
+
+  const output = path.join(root, '.test-results')
+  await fs.mkdir(output, { recursive: true })
+  const env = {
+    ...process.env,
+    SLIPSMD_USER_DATA: profile,
+    SLIPSMD_WORKSPACE: work,
+    SLIPSMD_OPEN_FILE: homePath,
+  }
+  delete env.ELECTRON_RUN_AS_NODE
+
   const launchStart = performance.now()
   application = await electron.launch({
     executablePath: path.join(
@@ -135,14 +141,27 @@ try {
     timeout: 60000,
   })
   const page = await application.firstWindow()
+  page.setDefaultTimeout(30000)
   page.on('pageerror', (error) => errors.push(error.message))
   await page.waitForSelector('.primary-document .cm-editor')
-  await page.waitForSelector(`.file-tree .file-row[data-path="${homePath}"]`)
+  await page.waitForFunction(
+    (p) =>
+      [...document.querySelectorAll('.file-tree .file-row')].some(
+        (row) => row.getAttribute('data-path') === p,
+      ),
+    homePath,
+  )
   const appReadyMs = Math.round((performance.now() - launchStart) * 100) / 100
 
-  const coldIndexStart = performance.now()
+  const firstQueryStart = performance.now()
   const homeLinks = await page.evaluate((p) => window.slipsmd.links(p), homePath)
-  const coldIndexMs = Math.round((performance.now() - coldIndexStart) * 100) / 100
+  const firstLinkQueryMs = Math.round((performance.now() - firstQueryStart) * 100) / 100
+
+  assert.equal(
+    homeLinks.backlinks.length,
+    noteCount - 2 + (longDoc.content.match(/\[Home\]\(Home\.md\)/g) ?? []).length,
+    'Every generated note and long-document section must link to Home.',
+  )
 
   const refreshStart = performance.now()
   await page.evaluate(async () => {
@@ -159,6 +178,9 @@ try {
       fileRowsCount: tree ? tree.querySelectorAll('.file-row').length : 0,
     }
   })
+
+  assert.equal(treeMetrics.fileRowsCount, noteCount, 'The complete synthetic tree must be mounted.')
+  assert.equal(treeMetrics.detailsCount, folders.length)
 
   const filterInput = page.locator('.sidebar input[placeholder="查找笔记…"]')
   const filterApplyStart = performance.now()
@@ -186,7 +208,7 @@ try {
 
   // Open LongDocument.md via file tree click
   const longDocOpenStart = performance.now()
-  await page.locator(`.file-tree .file-row[data-path="${longDocPath}"]`).click()
+  await page.getByRole('button', { name: 'LongDocument', exact: true }).click()
   await page.waitForFunction(() =>
     document.querySelector('.primary-document .cm-content')?.textContent?.includes('Long Document'),
   )
@@ -197,8 +219,23 @@ try {
 
   async function measureInputAndCursor(label) {
     await page.locator('.primary-document .cm-content').click()
+    if (label === 'source') {
+      await page.keyboard.press('Control+Home')
+      await page.keyboard.press('Shift+End')
+      await page.keyboard.insertText('# Long Document')
+      await page.keyboard.press('Control+S')
+      await page.waitForFunction(
+        () => document.querySelector('.primary-document .save-status')?.textContent === '已保存',
+      )
+    }
+    const saveDeadline = performance.now() + 10000
+    while ((await fs.readFile(longDocPath, 'utf8')) !== longDoc.content) {
+      assert.ok(performance.now() < saveDeadline, 'Could not restore the baseline document.')
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    // Both modes start at the end of the same short, unwrapped first heading.
     await page.keyboard.press('Control+Home')
-    for (let i = 0; i < 4; i++) await page.keyboard.press('ArrowDown')
+    await page.keyboard.press('End')
     await page.evaluate(
       () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
     )
@@ -217,7 +254,7 @@ try {
     const cursorSamples = []
     for (let i = 0; i < 15; i++) {
       const t0 = performance.now()
-      await page.keyboard.press('ArrowDown')
+      await page.keyboard.press('ArrowRight')
       await page.evaluate(
         () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
       )
@@ -251,7 +288,36 @@ try {
 
   assert.deepEqual(errors, [], `Uncaught renderer errors: ${errors.join('; ')}`)
 
+  const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).trim()
   const report = {
+    provenance: {
+      gitHead: git('rev-parse', 'HEAD'),
+      dirty: git('status', '--porcelain').length > 0,
+      scriptSha256: createHash('sha256')
+        .update(await fs.readFile(new URL(import.meta.url)))
+        .digest('hex'),
+      measuredAt: new Date().toISOString(),
+    },
+    environment: {
+      arch: process.arch,
+      osRelease: os.release(),
+      cpu: os.cpus()[0]?.model,
+      versions: await application.evaluate(() => process.versions),
+      viewport: await page.evaluate(() => ({
+        width: innerWidth,
+        height: innerHeight,
+        devicePixelRatio,
+      })),
+    },
+    methodology: {
+      typingKeystrokesPerMode: 20,
+      cursorMovesPerMode: 15,
+      cursorKey: 'ArrowRight',
+      initialSelection: 'End of the first heading',
+      sameDocumentRestoredBeforeEachMode: true,
+      firstLinkQuery:
+        'First explicit links() request after editor readiness; may share startup warmup or hit a warm cache. Not a cold-build duration; use benchmark:index for an isolated cold index.',
+    },
     node: process.version,
     platform: process.platform,
     packaged,
@@ -263,7 +329,7 @@ try {
     },
     initialScan: {
       appReadyMs,
-      coldLinkIndexMs: coldIndexMs,
+      firstLinkQueryMs,
       homeBacklinks: homeLinks.backlinks.length,
       refreshWorkspaceMs,
     },
@@ -289,10 +355,38 @@ try {
   console.log(JSON.stringify(report, null, 2))
 } finally {
   if (application) {
-    await Promise.race([
-      application.close(),
-      new Promise((resolve) => setTimeout(resolve, 5000)),
-    ]).catch(() => {})
+    const child = application.process()
+    let closeTimer
+    try {
+      await Promise.race([
+        application.close(),
+        new Promise((_, reject) => {
+          closeTimer = setTimeout(() => reject(new Error('Electron close timed out')), 5000)
+        }),
+      ])
+    } catch {
+      if (child.exitCode === null && child.signalCode === null) {
+        let exitTimer
+        const exited = once(child, 'exit')
+        child.kill('SIGKILL')
+        try {
+          await Promise.race([
+            exited,
+            new Promise((_, reject) => {
+              exitTimer = setTimeout(
+                () =>
+                  reject(new Error('Electron did not exit; retained temporary workspace: ' + temp)),
+                5000,
+              )
+            }),
+          ])
+        } finally {
+          clearTimeout(exitTimer)
+        }
+      }
+    } finally {
+      clearTimeout(closeTimer)
+    }
   }
   await fs.rm(temp, { recursive: true, force: true })
 }
