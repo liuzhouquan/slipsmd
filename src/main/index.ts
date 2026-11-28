@@ -283,17 +283,17 @@ function handle(name: string, callback: (state: WindowState, ...args: any[]) => 
     }
   })
 }
-let relocationQueue: Promise<unknown> = Promise.resolve()
-function handleRelocation(name: string, callback: Parameters<typeof handle>[1]) {
+let structureQueue: Promise<unknown> = Promise.resolve()
+function handleStructure(name: string, callback: Parameters<typeof handle>[1]) {
   handle(name, (state, ...args) => {
-    // Include authorization and post-move window/settings updates in the same transaction order.
-    const task = relocationQueue
+    // Include authorization and post-write window/settings updates in the same operation order.
+    const task = structureQueue
       .catch(() => {})
       .then(() => {
         if (state.win.isDestroyed()) throw new Error('窗口已关闭，请在当前窗口重试。')
         return callback(state, ...args)
       })
-    relocationQueue = task
+    structureQueue = task
     return task
   })
 }
@@ -376,14 +376,14 @@ function registerHandlers() {
     state.allowed.add(target)
     return { workspace: null, document: target }
   })
-  handle('createFile', async (state, name) => {
+  handleStructure('createFile', async (state, name) => {
     if (!state.root) throw new Error('请先打开文件夹。')
     const file = await store.create(await newNoteTarget(state.root, name))
     invalidateLinks(file)
     broadcast({ type: 'filesystem' })
     return file
   })
-  handle('createFolder', async (state, destination) => {
+  handleStructure('createFolder', async (state, destination) => {
     if (!state.root) throw new Error('请先打开文件夹。')
     const folder = await createDirectory(state.root, destination)
     invalidateLinks(folder)
@@ -398,7 +398,7 @@ function registerHandlers() {
     if (previous !== document.text) invalidateLinks(file)
     return document
   })
-  handleRelocation('moveDocument', async (state, candidate, destination) => {
+  handleStructure('moveDocument', async (state, candidate, destination) => {
     const file = await grant(state, candidate)
     if (
       [...states.values()].some(
@@ -441,7 +441,7 @@ function registerHandlers() {
     broadcast({ type: 'filesystem' })
     return { document, warning }
   })
-  handleRelocation('moveFolder', async (state, candidate, destination) => {
+  handleStructure('moveFolder', async (state, candidate, destination) => {
     const folder = await grantFolder(state, candidate)
     const target = await folderMoveTarget(folder, state.root, destination)
     if (folder === target) return { path: target, warning: null }

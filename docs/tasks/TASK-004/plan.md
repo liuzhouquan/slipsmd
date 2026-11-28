@@ -1,6 +1,6 @@
 # TASK-004：实施计划
 
-原开发基线：d25644d；集成修正已合入 main b8bf2df，最终基线／HEAD 见 PR #6。分支／worktree：`feat/task-004-folder-relocation` / `/home/lzq/projects/slipsmd@task-004`。
+原开发基线：d25644d；集成修正已合入最终 main 564f08ef6b308d3d58e452ac7c9001b4bafe1f05，最终基线／HEAD 见 PR #6。分支／worktree：`feat/task-004-folder-relocation` / `/home/lzq/projects/slipsmd@task-004`。
 
 ## 实施步骤
 
@@ -16,7 +16,7 @@
 ## 并行边界
 
 - **负责文件**：`docs/tasks/TASK-004/*`、`src/main/relocation.ts`、`src/main/documents.ts`、`src/main/index.ts`、`src/preload/index.ts`、`src/shared/types.ts`、`src/renderer/src/components/FileTree.vue`、`src/renderer/src/App.vue`、`src/renderer/src/style.css`、`test/relocation.test.ts`、`scripts/folder-relocation-smoke.mjs`、`scripts/desktop.mjs`。
-- **修正新增范围（协调者授权）**：native/rename-folder.c、scripts/build-native.mjs、src/main/folder-rename.ts、src/shared/folder-paths.ts、positions 缓存／测试、真实 native 测试、package.json、electron-builder.yml 与 README。
+- **修正新增范围（协调者授权）**：native/rename-folder.c、scripts/build-native.mjs、src/main/folder-rename.ts、src/shared/folder-paths.ts、positions 缓存／测试、EditorPane dirty 文本交接、真实 native 测试、package.json、electron-builder.yml 与 README。
 - **禁止改动**：不修改 `docs/progress.md`（合入 `main` 后由协调者更新），不修改 `TASK-002` 产物。
 
 ## 验证与交付
@@ -30,7 +30,7 @@
 
 Linux 构建依赖系统 C 编译器 cc；dev/test/build 编译 helper，Linux extraResources 打包到 resources/native，主进程传入可信绝对工具路径。不使用 shell、不查找运行时外部 mv/脚本、不接受 renderer 指定工具。Linux 打包后运行全部八组桌面检查，确认工具从资源目录加载。
 
-修正补充：共享目录映射按规范绝对路径格式区分 POSIX / 与 Windows drive/UNC 分隔符，不能把 Linux 文件名中的反斜杠当边界。完整文件／目录移动 IPC 排序覆盖 post-state 更新；EditorPane 的本地 dirty 文本通过新路径暂存 Promise 交接，冻结输入直至交接完成，保存与自动保存都等待该 Promise。桌面门控实测覆盖旧路径 stage 失败、立即 Ctrl+S、新 draft 失败／显式重试、只读拒绝和 owner 关闭后的镜像接管。
+修正补充：共享目录映射按规范绝对路径格式区分 POSIX / 与 Windows drive/UNC 分隔符，不能把 Linux 文件名中的反斜杠当边界。完整文件／目录创建及移动 IPC 排序覆盖授权到 post-state 更新；EditorPane 的本地 dirty 文本通过新路径暂存 Promise 交接，冻结输入直至交接完成，保存与自动保存都等待该 Promise。桌面门控实测覆盖旧路径 stage 失败、立即 Ctrl+S、新 draft 失败／显式重试、只读拒绝和 owner 关闭后的镜像接管。
 
 ## 回退
 
