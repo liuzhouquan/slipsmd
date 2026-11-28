@@ -19,9 +19,24 @@ await fs.mkdir(existing, { recursive: true })
 
 const home = path.join(work, 'Home.md')
 const noteA = path.join(drafts, 'NoteA.md')
-const originalBytes = Buffer.from('\uFEFF# Note A\r\n\r\n[Home](../../Home.md)\r\n')
+const originalBytes = Buffer.from(
+  '\uFEFF# Note A\r\n\r\n[Home](../../Home.md)\r\n\r\n[Closed](Closed.md) · [Other](Other.md)\r\n',
+)
 await fs.writeFile(home, '# Home\n\n[NoteA](写作/草稿/NoteA.md)\n')
 await fs.writeFile(noteA, originalBytes)
+await fs.writeFile(
+  path.join(drafts, 'Closed.md'),
+  '# Closed\n\n' +
+    Array.from({ length: 100 }, (_, i) => `Closed paragraph ${i}: remember this place.`).join(
+      '\n\n',
+    ),
+)
+await fs.writeFile(path.join(drafts, 'Other.md'), '# Other\n')
+await fs.writeFile(path.join(drafts, 'OwnerCloses.md'), '# OwnerCloses\n')
+const sub = path.join(drafts, 'Sub')
+await fs.mkdir(sub)
+await fs.writeFile(path.join(sub, 'SubNote.md'), '# SubNote\n\n[Home](Home.md)\n')
+await fs.writeFile(path.join(sub, 'Home.md'), '# SubHome\n')
 
 const env = {
   ...process.env,
@@ -57,6 +72,70 @@ async function launchApp(openFile = noteA) {
   return app
 }
 
+async function holdMoveAndLateStage(failStage = false) {
+  await application.evaluate(
+    async (_, { recovery, failStage }) => {
+      const fs = process.getBuiltinModule('node:fs/promises')
+      const readdir = fs.readdir
+      const mkdir = fs.mkdir
+      const race = {
+        moveEntered: false,
+        stageEntered: false,
+        releaseMove: undefined,
+        releaseStage: undefined,
+      }
+      const moveGate = new Promise((resolve) => (race.releaseMove = resolve))
+      const stageGate = new Promise((resolve) => (race.releaseStage = resolve))
+      fs.readdir = async (candidate, ...args) => {
+        if (candidate === recovery && !race.moveEntered) {
+          race.moveEntered = true
+          await moveGate
+        }
+        return readdir(candidate, ...args)
+      }
+      fs.mkdir = async (candidate, ...args) => {
+        if (candidate === recovery) {
+          race.stageEntered = true
+          await stageGate
+          if (failStage)
+            throw Object.assign(new Error('Late-stage test: permission denied'), { code: 'EACCES' })
+        }
+        return mkdir(candidate, ...args)
+      }
+      race.restore = () => {
+        race.releaseMove()
+        race.releaseStage()
+        fs.readdir = readdir
+        fs.mkdir = mkdir
+      }
+      globalThis.__folderRace = race
+    },
+    { recovery: path.join(temp, 'profile', 'drafts'), failStage },
+  )
+}
+async function waitForGate(flag) {
+  await application.evaluate(async (_, flag) => {
+    const deadline = Date.now() + 10000
+    while (!globalThis.__folderRace[flag]) {
+      if (Date.now() > deadline) throw new Error('Missing folder race gate: ' + flag)
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    }
+  }, flag)
+}
+async function typeLate(page, text) {
+  await page.bringToFront()
+  await page.locator('.primary-document .cm-content').click()
+  await page.keyboard.press('Control+End')
+  await page.keyboard.insertText(text)
+}
+async function expectDiskText(file, text) {
+  const deadline = Date.now() + 10000
+  while (!(await fs.readFile(file, 'utf8')).includes(text)) {
+    if (Date.now() > deadline) assert.fail('Missing saved text: ' + text)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+}
+
 try {
   application = await launchApp()
   const page = await application.firstWindow()
@@ -70,24 +149,79 @@ try {
   await page.evaluate(() => window.slipsmd.pinLocation('folder'))
   await page.waitForSelector('.pin-list .pin-open')
 
-  // Open second window with the same note (read-only mirror)
+  // Cache a right-pane note, then release it: history/positions must survive the folder move.
+  await page.locator('.primary-document [data-href="Closed.md"]').click()
+  await page.waitForSelector('.related-pane .cm-editor')
+  await page.locator('.related-pane').getByRole('button', { name: '切换源码模式' }).click()
+  await page.locator('.related-pane').evaluate((el) => {
+    el.dispatchEvent(new WheelEvent('wheel', { bubbles: true }))
+    el.scrollTop = 700
+  })
+  await page.waitForFunction(() => document.querySelector('.related-pane')?.scrollTop > 500)
+  await page.locator('.primary-document [data-href="Other.md"]').click()
+  await page.waitForFunction(
+    () => document.querySelector('.related-pane .document-name')?.textContent === 'Other.md',
+  )
+
+  // A second window uses the moved folder itself as its workspace, with a read-only mirror.
   const [second] = await Promise.all([
     application.waitForEvent('window', { timeout: 30000 }),
     page.getByRole('button', { name: '新建独立窗口', exact: true }).click(),
   ])
   second.on('pageerror', (error) => errors.push(error.message))
   await second.waitForSelector('.file-tree')
-  await second.evaluate((p) => window.slipsmd.readDocument(p), noteA)
+  await second.getByRole('button', { name: '打开文件夹', exact: true }).first().click()
+  await second.waitForFunction(
+    () => document.querySelector('.sidebar > .workspace-heading > span')?.textContent === '草稿',
+  )
+  await second.locator('.file-tree .file-row').filter({ hasText: 'NoteA' }).click()
+  await second.waitForSelector('.primary-document .cm-editor')
+
+  // A third window is rooted one level deeper, and owns a separate note/index.
+  const [third] = await Promise.all([
+    application.waitForEvent('window', { timeout: 30000 }),
+    page.getByRole('button', { name: '新建独立窗口', exact: true }).click(),
+  ])
+  third.on('pageerror', (error) => errors.push(error.message))
+  await third.waitForSelector('.file-tree')
+  await application.evaluate(({ dialog }, folderPath) => {
+    dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folderPath] })
+  }, sub)
+  await third.getByRole('button', { name: '打开文件夹', exact: true }).first().click()
+  await third.waitForFunction(
+    () => document.querySelector('.sidebar > .workspace-heading > span')?.textContent === 'Sub',
+  )
+  await third.locator('.file-tree .file-row').filter({ hasText: 'SubNote' }).click()
+  await third.waitForSelector('.primary-document .cm-editor')
+  await third.evaluate((p) => window.slipsmd.links(p), path.join(sub, 'SubNote.md'))
+
+  const [fourth] = await Promise.all([
+    application.waitForEvent('window', { timeout: 30000 }),
+    page.getByRole('button', { name: '新建独立窗口', exact: true }).click(),
+  ])
+  fourth.on('pageerror', (error) => errors.push(error.message))
+  await fourth.waitForSelector('.file-tree')
+  await fourth.getByRole('textbox', { name: '查找笔记', exact: true }).fill('OwnerCloses')
+  await fourth.locator('.file-tree .file-row').filter({ hasText: 'OwnerCloses' }).click()
+  await fourth.waitForSelector('.primary-document .cm-editor')
+  await second.locator('.file-tree .file-row').filter({ hasText: 'OwnerCloses' }).click()
+  await second.waitForFunction(() =>
+    document.querySelector('.primary-document .document-tools')?.textContent?.includes('只读'),
+  )
 
   // Ensure 写作 is expanded in file tree and click folder rename/move button on 草稿
   await page.bringToFront()
   const parentDir = path.join(work, '写作')
   const isOpen = await page.evaluate(
-    (dir) => document.querySelector(`.file-tree details[data-directory="${dir}"]`)?.open === true,
+    (dir) =>
+      [...document.querySelectorAll('.file-tree details[data-directory]')].find(
+        (el) => el.dataset.directory === dir,
+      )?.open === true,
     parentDir,
   )
-  if (!isOpen) await page.locator(`.file-tree summary[data-path="${parentDir}"]`).click()
-  const draftsSummary = page.locator(`.file-tree summary[data-path="${drafts}"]`)
+  if (!isOpen)
+    await page.locator(`.file-tree summary[data-path=${JSON.stringify(parentDir)}]`).click()
+  const draftsSummary = page.locator(`.file-tree summary[data-path=${JSON.stringify(drafts)}]`)
   await draftsSummary.hover()
   await page.getByRole('button', { name: '重命名或移动文件夹 草稿', exact: true }).click()
 
@@ -106,8 +240,23 @@ try {
   // Move to 归档/已整理
   const targetDir = path.join(archive, '已整理')
   const targetNote = path.join(targetDir, 'NoteA.md')
+  await holdMoveAndLateStage()
   await input.fill('归档/已整理')
   await dialog.getByRole('button', { name: '保存并移动', exact: true }).click()
+  await waitForGate('moveEntered')
+  await typeLate(third, '\nLate text survives the old-path stage failure.\n')
+  const fourthWindow = await application.browserWindow(fourth)
+  await fourthWindow.evaluate((win) => win.destroy())
+  await application.evaluate(() => globalThis.__folderRace.releaseMove())
+  await waitForGate('stageEntered')
+  await third.waitForSelector('.primary-document .cm-content[contenteditable="false"]')
+  await third.keyboard.press('Control+s')
+  assert.ok(
+    (await third.locator('.primary-document .cm-content').textContent()).includes(
+      'Late text survives',
+    ),
+  )
+  await application.evaluate(() => globalThis.__folderRace.releaseStage())
   await dialog.waitFor({ state: 'hidden' })
 
   await expectPathMissing(drafts)
@@ -122,9 +271,82 @@ try {
   const secondMirror = await second.evaluate((p) => window.slipsmd.readDocument(p), targetNote)
   assert.equal(secondMirror.path, targetNote)
   assert.equal(secondMirror.readOnly, true)
+  await second.waitForFunction(
+    () =>
+      !document.querySelector('.primary-document .document-tools')?.textContent?.includes('只读'),
+  )
+  await typeLate(second, '\nMirror acquired ownership at the moved path.\n')
+  await expectDiskText(
+    path.join(targetDir, 'OwnerCloses.md'),
+    'Mirror acquired ownership at the moved path.',
+  )
+  await assert.rejects(
+    second.evaluate(
+      ({ path, revision }) => window.slipsmd.stageDocument(path, 'Forbidden mirror edit', revision),
+      { path: targetNote, revision: secondMirror.revision },
+    ),
+    /另一个窗口/,
+  )
+  assert.equal((await second.evaluate(() => window.slipsmd.refreshWorkspace())).root, targetDir)
+  await second.waitForFunction(
+    (root) => document.querySelector('.sidebar > .workspace-heading > span')?.title === root,
+    targetDir,
+  )
+  const nextSub = path.join(targetDir, 'Sub')
+  const nextSubNote = path.join(nextSub, 'SubNote.md')
+  await expectDiskText(nextSubNote, 'Late text survives the old-path stage failure.')
+  await application.evaluate(() => globalThis.__folderRace.restore())
+  await typeLate(third, '\nAutomatic saving still works after handoff.\n')
+  await expectDiskText(nextSubNote, 'Automatic saving still works after handoff.')
+  assert.equal((await third.evaluate(() => window.slipsmd.refreshWorkspace())).root, nextSub)
+  await third.waitForFunction(
+    (root) => document.querySelector('.sidebar > .workspace-heading > span')?.title === root,
+    nextSub,
+  )
+  const subLinks = await third.evaluate((p) => window.slipsmd.links(p), nextSubNote)
+  assert.equal(subLinks.outgoing[0]?.target, path.join(nextSub, 'Home.md'))
+  await fs.writeFile(nextSubNote, '# SubNote\n\nWatcher updated after folder move.\n')
+  await third.waitForFunction(() =>
+    document
+      .querySelector('.primary-document .cm-content')
+      ?.textContent?.includes('Watcher updated after folder move.'),
+  )
+
+  await page.bringToFront()
+  await page.getByRole('button', { name: '上一份关联笔记', exact: true }).click()
+  await page.waitForFunction(
+    () => document.querySelector('.related-pane .document-name')?.textContent === 'Closed.md',
+  )
+  assert.equal(await page.locator('.related-pane .source-mode').count(), 1)
+  await page.waitForFunction(() => document.querySelector('.related-pane')?.scrollTop > 500)
 
   const pinText = await page.locator('.pin-list .pin-open').first().textContent()
   assert.ok(pinText?.includes('已整理'), `Expected updated pin label, got: ${pinText}`)
+
+  // A failed new-path draft keeps local text visible; an explicit save can retry it.
+  await holdMoveAndLateStage(true)
+  const finalDir = path.join(archive, 'Final')
+  const secondMove = page.evaluate(
+    (source) => window.slipsmd.moveFolder(source, '归档/Final'),
+    targetDir,
+  )
+  await waitForGate('moveEntered')
+  await typeLate(third, '\nKeep this text when the new draft cannot be written.\n')
+  await application.evaluate(() => globalThis.__folderRace.releaseMove())
+  await waitForGate('stageEntered')
+  await application.evaluate(() => globalThis.__folderRace.releaseStage())
+  await secondMove
+  await third.locator('.primary-document .error-banner').waitFor({ state: 'visible' })
+  assert.ok(
+    (await third.locator('.primary-document .cm-content').textContent()).includes(
+      'Keep this text when the new draft cannot be written.',
+    ),
+  )
+  const finalSubNote = path.join(finalDir, 'Sub', 'SubNote.md')
+  assert.ok(!(await fs.readFile(finalSubNote, 'utf8')).includes('Keep this text'))
+  await application.evaluate(() => globalThis.__folderRace.restore())
+  await third.getByRole('button', { name: '保存', exact: true }).click()
+  await expectDiskText(finalSubNote, 'Keep this text when the new draft cannot be written.')
 
   await application.close()
   application = undefined
@@ -135,19 +357,20 @@ try {
   relaunched.on('pageerror', (error) => errors.push(error.message))
   await relaunched.waitForSelector('.pin-list .pin-open')
   const persistedPin = await relaunched.locator('.pin-list .pin-open').first().textContent()
-  assert.ok(persistedPin?.includes('已整理'), `Expected persisted pin label, got: ${persistedPin}`)
+  assert.ok(persistedPin?.includes('Final'), `Expected persisted pin label, got: ${persistedPin}`)
   await relaunched.locator('.pin-list .pin-open').first().click()
   await relaunched.waitForFunction(
     (name) => document.querySelector('.sidebar > .workspace-heading > span')?.textContent === name,
-    '已整理',
+    'Final',
   )
 
   assert.deepEqual(errors, [], `Uncaught renderer errors: ${errors.join('; ')}`)
   console.log(
-    'PASS: folder rename/move protects existing targets and syncs views, windows, and pins',
+    'PASS: folder move preserves late edits, gated saves, failed drafts, closed history, nested workspaces, watchers, indexes, and pins',
   )
 } finally {
   if (application) {
+    await application.evaluate(() => globalThis.__folderRace?.restore()).catch(() => {})
     await Promise.race([
       application.close(),
       new Promise((resolve) => {

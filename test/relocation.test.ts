@@ -79,6 +79,19 @@ describe('DocumentStore relocation', () => {
     await expect(fs.stat(target)).rejects.toMatchObject({ code: 'ENOENT' })
     expect(store.owner(file)).toBe(1)
   })
+  it('reports a completed file move without resurrecting a window closed during unlink', async () => {
+    await store.open(file, 1)
+    const unlink = fs.unlink.bind(fs)
+    vi.spyOn(fs, 'unlink').mockImplementation(async (candidate) => {
+      if (candidate === file) store.abandon(1)
+      return unlink(candidate)
+    })
+    const moved = await store.relocate(file, target, 1)
+    expect(moved.path).toBe(target)
+    expect(store.owner(file)).toBeUndefined()
+    expect(store.owner(target)).toBeUndefined()
+    expect(await fs.readFile(target, 'utf8')).toContain('原笔记')
+  })
   it('serializes competing moves so one succeeds and the other source remains intact', async () => {
     const second = path.join(root, 'Second.md')
     await fs.writeFile(second, 'Second contents')
@@ -185,6 +198,222 @@ describe('authorized move destinations', () => {
 })
 
 describe('folderMoveTarget and DocumentStore.relocateFolder', () => {
+  it.skipIf(process.platform === 'win32')(
+    'refuses a real POSIX sibling whose name starts with a literal backslash',
+    async () => {
+      const work = path.join(root, 'Allowed')
+      const outside = path.join(root, 'Allowed\\evil')
+      await fs.mkdir(work)
+      await fs.mkdir(outside)
+      const note = path.join(outside, 'Note.md')
+      await fs.writeFile(note, '# Outside\n')
+      expect(replaceFolderPrefix(outside, work, work)).toBeNull()
+      await expect(folderMoveTarget(await fs.realpath(outside), work, 'Moved')).rejects.toThrow(
+        '工作区文件夹',
+      )
+      expect(await fs.readFile(note, 'utf8')).toBe('# Outside\n')
+    },
+  )
+  it('does not replace an empty target created after the vacancy check', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const recovery = path.join(root, 'drafts')
+    await fs.mkdir(folder)
+    await fs.mkdir(recovery)
+    await fs.writeFile(path.join(folder, 'Note.md'), '# Keep\n')
+    const readdir = fs.readdir.bind(fs)
+    let occupied = false
+    vi.spyOn(fs, 'readdir').mockImplementation((async (candidate: string, ...args: any[]) => {
+      if (candidate === recovery && !occupied) {
+        occupied = true
+        await fs.mkdir(destination)
+      }
+      return (readdir as any)(candidate, ...args)
+    }) as typeof fs.readdir)
+    await expect(store.relocateFolder(folder, destination)).rejects.toThrow('目标已存在')
+    expect(await fs.readdir(destination)).toEqual([])
+    expect(await fs.readFile(path.join(folder, 'Note.md'), 'utf8')).toBe('# Keep\n')
+  })
+
+  it('blocks new document opens while a folder move owns the structure barrier', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const recovery = path.join(root, 'drafts')
+    const note = path.join(folder, 'Note.md')
+    await fs.mkdir(folder)
+    await fs.mkdir(recovery)
+    await fs.writeFile(note, '# Keep\n')
+    let enter!: () => void
+    let resume!: () => void
+    const entered = new Promise<void>((resolve) => (enter = resolve))
+    const gate = new Promise<void>((resolve) => (resume = resolve))
+    const readdir = fs.readdir.bind(fs)
+    vi.spyOn(fs, 'readdir').mockImplementation((async (candidate: string, ...args: any[]) => {
+      if (candidate === recovery) {
+        enter()
+        await gate
+      }
+      return (readdir as any)(candidate, ...args)
+    }) as typeof fs.readdir)
+    const stat = fs.stat.bind(fs)
+    let readDuringMove = false
+    vi.spyOn(fs, 'stat').mockImplementation((async (candidate: string, ...args: any[]) => {
+      if (candidate === note) readDuringMove = true
+      return (stat as any)(candidate, ...args)
+    }) as typeof fs.stat)
+    const moving = store.relocateFolder(folder, destination)
+    await entered
+    const opening = store.open(note, 2)
+    const openingResult = opening.then(
+      () => 'opened',
+      () => 'missing',
+    )
+    try {
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+      expect(readDuringMove).toBe(false)
+    } finally {
+      resume()
+      await moving
+      await openingResult
+    }
+    expect(store.owner(note)).toBeUndefined()
+    expect(await openingResult).toBe('missing')
+  })
+
+  it('does not resurrect the sessions of a window closed during the move', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const recovery = path.join(root, 'drafts')
+    const note = path.join(folder, 'Note.md')
+    await fs.mkdir(folder)
+    await fs.mkdir(recovery)
+    await fs.writeFile(note, '# Keep\n')
+    await store.open(note, 2)
+    const readdir = fs.readdir.bind(fs)
+    vi.spyOn(fs, 'readdir').mockImplementation((async (candidate: string, ...args: any[]) => {
+      if (candidate === recovery) store.abandon(2)
+      return (readdir as any)(candidate, ...args)
+    }) as typeof fs.readdir)
+    const moved = await store.relocateFolder(folder, destination)
+    expect(moved).toHaveLength(1)
+    expect(moved[0].document.path).toBe(path.join(destination, 'Note.md'))
+    expect(store.owner(path.join(destination, 'Note.md'))).toBeUndefined()
+  })
+
+  it('waits for an earlier document open before capturing the affected sessions', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const note = path.join(folder, 'Note.md')
+    await fs.mkdir(folder)
+    await fs.writeFile(note, '# Keep\n')
+    let enter!: () => void
+    let resume!: () => void
+    const entered = new Promise<void>((resolve) => (enter = resolve))
+    const gate = new Promise<void>((resolve) => (resume = resolve))
+    const readFile = fs.readFile.bind(fs)
+    vi.spyOn(fs, 'readFile').mockImplementation((async (candidate: string, ...args: any[]) => {
+      const bytes = await (readFile as any)(candidate, ...args)
+      if (candidate === note) {
+        enter()
+        await gate
+      }
+      return bytes
+    }) as typeof fs.readFile)
+    const opening = store.open(note, 2)
+    await entered
+    const moving = store.relocateFolder(folder, destination)
+    resume()
+    await opening
+    const moved = await moving
+    expect(moved).toHaveLength(1)
+    expect(store.owner(note)).toBeUndefined()
+    expect(store.owner(path.join(destination, 'Note.md'))).toBe(2)
+  })
+
+  it('waits for an earlier target open and refuses its orphan session', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const targetNote = path.join(destination, 'Note.md')
+    await fs.mkdir(folder)
+    await fs.mkdir(destination)
+    await fs.writeFile(path.join(folder, 'Note.md'), '# Source\n')
+    await fs.writeFile(targetNote, '# Target\n')
+    let enter!: () => void
+    let resume!: () => void
+    const entered = new Promise<void>((resolve) => (enter = resolve))
+    const gate = new Promise<void>((resolve) => (resume = resolve))
+    const readFile = fs.readFile.bind(fs)
+    vi.spyOn(fs, 'readFile').mockImplementation((async (candidate: string, ...args: any[]) => {
+      const bytes = await (readFile as any)(candidate, ...args)
+      if (candidate === targetNote) {
+        enter()
+        await gate
+      }
+      return bytes
+    }) as typeof fs.readFile)
+    const opening = store.open(targetNote, 2)
+    await entered
+    await fs.unlink(targetNote)
+    await fs.rmdir(destination)
+    const moving = store.relocateFolder(folder, destination)
+    const result = moving.then(
+      () => undefined,
+      (error: Error) => error,
+    )
+    resume()
+    await opening
+    expect((await result)?.message).toContain('已有打开的笔记')
+    expect(store.owner(targetNote)).toBe(2)
+    expect(await fs.readFile(path.join(folder, 'Note.md'), 'utf8')).toBe('# Source\n')
+  })
+
+  it('queues creation during a folder move and does not recreate the obsolete source', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const recovery = path.join(root, 'drafts')
+    await fs.mkdir(folder)
+    await fs.mkdir(recovery)
+    let enter!: () => void
+    let resume!: () => void
+    const entered = new Promise<void>((resolve) => (enter = resolve))
+    const gate = new Promise<void>((resolve) => (resume = resolve))
+    const readdir = fs.readdir.bind(fs)
+    vi.spyOn(fs, 'readdir').mockImplementation((async (candidate: string, ...args: any[]) => {
+      if (candidate === recovery) {
+        enter()
+        await gate
+      }
+      return (readdir as any)(candidate, ...args)
+    }) as typeof fs.readdir)
+    const moving = store.relocateFolder(folder, destination)
+    await entered
+    const creating = store.create(path.join(folder, 'Late.md'))
+    const result = creating.then(
+      () => 'created',
+      () => 'missing',
+    )
+    resume()
+    await moving
+    expect(await result).toBe('missing')
+    expect(await fs.readdir(destination)).toEqual([])
+    await expect(fs.stat(folder)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('refuses unreadable or malformed recovery records instead of stranding an unknown draft', async () => {
+    const folder = path.join(root, 'Source')
+    const destination = path.join(root, 'Destination')
+    const recovery = path.join(root, 'drafts')
+    await fs.mkdir(folder)
+    await fs.mkdir(recovery)
+    const draft = path.join(recovery, 'unknown.json')
+    await fs.writeFile(draft, '{broken')
+    await expect(store.relocateFolder(folder, destination)).rejects.toThrow('恢复草稿无法读取')
+    await fs.writeFile(draft, JSON.stringify({ path: '../relative.md', text: 'keep' }))
+    await expect(store.relocateFolder(folder, destination)).rejects.toThrow('恢复草稿路径无效')
+    expect((await fs.stat(folder)).isDirectory()).toBe(true)
+    await expect(fs.stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
   it('validates folder destinations and rejects root, self/descendant, missing parent, and escaped links', async () => {
     const work = path.join(root, 'workspace')
     const folder = path.join(work, '写作')
@@ -210,6 +439,14 @@ describe('folderMoveTarget and DocumentStore.relocateFolder', () => {
       '目标上级文件夹不存在',
     )
     await expect(folderMoveTarget(folder, work, '.git')).rejects.toThrow()
+    await expect(folderMoveTarget(folder, work, 'Chat.md')).rejects.toThrow('收集箱')
+    await expect(folderMoveTarget(folder, work, 'node_modules')).rejects.toThrow('忽略')
+    const hidden = path.join(work, '.hidden')
+    const ignored = path.join(work, 'node_modules')
+    await fs.mkdir(hidden)
+    await fs.mkdir(ignored)
+    await expect(folderMoveTarget(hidden, work, 'Visible')).rejects.toThrow('隐藏')
+    await expect(folderMoveTarget(ignored, work, 'Visible')).rejects.toThrow('忽略')
     await expect(folderMoveTarget(file, work, 'Renamed')).rejects.toThrow('工作区文件夹')
   })
 

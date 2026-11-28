@@ -2,7 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import writeFileAtomic from 'write-file-atomic'
-import { isInside } from './links'
+import { renameFolderNoReplace } from './folder-rename'
+import { replaceFolderPrefix } from '../shared/folder-paths'
 import type { DocumentSnapshot } from '../shared/types'
 
 export const digest = (bytes: Uint8Array | string) =>
@@ -21,11 +22,38 @@ interface Session {
 export class DocumentStore {
   private sessions = new Map<string, Session>()
   private queues = new Map<string, Promise<unknown>>()
+  private structureBarrier: Promise<unknown> = Promise.resolve()
+  private activeOperations = new Set<Promise<unknown>>()
+  private closedOwners = new Set<number>()
   constructor(
     private recoveryDir: string,
     private changed: (doc: DocumentSnapshot) => void = () => {},
+    private folderRenameHelper = path.resolve('out/native/rename-folder'),
   ) {}
-  private async serial<T>(file: string, operation: () => Promise<T>): Promise<T> {
+  private operation<T>(operation: () => Promise<T>): Promise<T> {
+    const task = this.structureBarrier.then(operation)
+    this.activeOperations.add(task)
+    task.then(
+      () => this.activeOperations.delete(task),
+      () => this.activeOperations.delete(task),
+    )
+    return task
+  }
+  private exclusive<T>(operation: () => Promise<T>): Promise<T> {
+    // Register synchronously: later opens/creates/writes must wait, including new paths.
+    const task = Promise.allSettled([this.structureBarrier, ...this.activeOperations]).then(
+      operation,
+    )
+    this.structureBarrier = task.then(
+      () => undefined,
+      () => undefined,
+    )
+    return task
+  }
+  private serial<T>(file: string, operation: () => Promise<T>): Promise<T> {
+    return this.operation(() => this.queued(file, operation))
+  }
+  private async queued<T>(file: string, operation: () => Promise<T>): Promise<T> {
     const key = process.platform === 'win32' ? file.toLowerCase() : file
     const previous = this.queues.get(key) ?? Promise.resolve()
     const task = previous.catch(() => {}).then(operation)
@@ -136,6 +164,7 @@ export class DocumentStore {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
           throw new Error('恢复草稿无法读取；请先备份应用数据目录。')
       }
+      if (this.closedOwners.has(owner)) throw new Error('窗口已关闭，请在当前窗口重新打开笔记。')
       this.sessions.set(file, session)
       return this.snapshot(session, owner)
     })
@@ -223,7 +252,7 @@ export class DocumentStore {
       ...new Set([file, target].map((p) => (process.platform === 'win32' ? p.toLowerCase() : p))),
     ].sort()
     const lock = (index: number): Promise<DocumentSnapshot> =>
-      index < paths.length ? this.serial(paths[index], () => lock(index + 1)) : move()
+      index < paths.length ? this.queued(paths[index], () => lock(index + 1)) : move()
     const move = async () => {
       const session = this.owned(file, owner)
       if (session.dirty) throw new Error('请先保存当前笔记，再重命名或移动。')
@@ -276,38 +305,28 @@ export class DocumentStore {
         }
         throw error
       }
-      this.sessions.delete(file)
+      const stillOpen = this.sessions.get(file) === session && !this.closedOwners.has(session.owner)
+      if (this.sessions.get(file) === session) this.sessions.delete(file)
       session.path = target
-      this.sessions.set(target, session)
+      if (stillOpen) this.sessions.set(target, session)
       return this.snapshot(session, owner)
     }
-    return lock(0)
+    return this.operation(() => lock(0))
   }
   async relocateFolder(
     sourceDir: string,
     targetDir: string,
   ): Promise<{ previous: string; document: DocumentSnapshot; owner: number }[]> {
     if (sourceDir === targetDir) return []
-    const affected = [...this.sessions.values()].filter((s) => isInside(sourceDir, s.path))
-    const paths = [
-      ...new Set(
-        [sourceDir, targetDir, ...affected.map((s) => s.path)].map((p) =>
-          process.platform === 'win32' ? p.toLowerCase() : p,
-        ),
-      ),
-    ].sort()
-    const lock = (
-      index: number,
-    ): Promise<{ previous: string; document: DocumentSnapshot; owner: number }[]> =>
-      index < paths.length ? this.serial(paths[index], () => lock(index + 1)) : move()
-    const move = async () => {
-      const currentAffected = [...this.sessions.values()].filter((s) => isInside(sourceDir, s.path))
-      if (
-        currentAffected.length !== affected.length ||
-        currentAffected.some((s) => !affected.includes(s))
+    return this.exclusive(async () => {
+      const affected = [...this.sessions.values()].filter(
+        (s) => replaceFolderPrefix(s.path, sourceDir, sourceDir) !== null,
       )
-        throw new Error('文件夹正在被其他操作访问，请稍后再试。')
-      if ([...this.sessions.values()].some((s) => isInside(targetDir, s.path)))
+      if (
+        [...this.sessions.values()].some(
+          (s) => replaceFolderPrefix(s.path, targetDir, targetDir) !== null,
+        )
+      )
         throw new Error('目标路径下已有打开的笔记，请选择其他位置。')
       let beforeStat
       try {
@@ -336,24 +355,29 @@ export class DocumentStore {
           try {
             draft = JSON.parse(await fs.readFile(path.join(this.recoveryDir, entry), 'utf8'))
           } catch {
-            continue
+            throw new Error('恢复草稿无法读取；请先备份应用数据目录，再移动文件夹。')
           }
-          if (typeof draft?.path !== 'string') continue
-          if (isInside(targetDir, draft.path))
+          if (
+            typeof draft?.path !== 'string' ||
+            !path.isAbsolute(draft.path) ||
+            draft.path.includes('\0')
+          )
+            throw new Error('恢复草稿路径无效；请先备份应用数据目录，再移动文件夹。')
+          if (replaceFolderPrefix(draft.path, targetDir, targetDir) !== null)
             throw new Error('目标路径下存在恢复草稿，请先恢复或备份该草稿，再使用此路径。')
-          if (isInside(sourceDir, draft.path))
+          if (replaceFolderPrefix(draft.path, sourceDir, sourceDir) !== null)
             throw new Error('文件夹内存在未恢复的草稿，请先打开并保存或处理该笔记后再移动。')
         }
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       }
       try {
-        await fs.rename(sourceDir, targetDir)
+        await renameFolderNoReplace(sourceDir, targetDir, this.folderRenameHelper)
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code
         if (['EEXIST', 'ENOTEMPTY'].includes(code ?? ''))
           throw new Error('目标已存在，未覆盖任何文件或文件夹。请使用其他名称。')
-        if (['EXDEV', 'ENOTSUP', 'EOPNOTSUPP'].includes(code ?? ''))
+        if (['EXDEV', 'ENOTSUP', 'EOPNOTSUPP', 'ENOSYS', 'EINVAL'].includes(code ?? ''))
           throw new Error(
             '此位置不支持安全移动；请使用同一磁盘内的文件夹，或在系统文件管理器中操作。',
           )
@@ -364,19 +388,22 @@ export class DocumentStore {
       const moved: { previous: string; document: DocumentSnapshot; owner: number }[] = []
       for (const session of affected) {
         const previous = session.path
-        const nextPath = path.join(targetDir, path.relative(sourceDir, previous))
-        this.sessions.delete(previous)
-        session.path = nextPath
-        this.sessions.set(nextPath, session)
+        const nextPath = replaceFolderPrefix(previous, sourceDir, targetDir)!
+        // Still notify mirrors when their owner closed during the syscall, without
+        // resurrecting its session. Their next read can acquire the new path normally.
+        if (this.sessions.get(previous) === session && !this.closedOwners.has(session.owner)) {
+          this.sessions.delete(previous)
+          session.path = nextPath
+          this.sessions.set(nextPath, session)
+        }
         moved.push({
           previous,
-          document: this.snapshot(session, session.owner),
+          document: { ...this.snapshot(session, session.owner), path: nextPath },
           owner: session.owner,
         })
       }
       return moved
-    }
-    return lock(0)
+    })
   }
   async reload(file: string, owner: number) {
     return this.serial(file, async () => {
@@ -394,6 +421,7 @@ export class DocumentStore {
         bom: raw.startsWith('\uFEFF'),
       }
       await fs.rm(this.draftPath(file), { force: true })
+      if (this.closedOwners.has(owner)) throw new Error('窗口已关闭，请在当前窗口重新打开笔记。')
       this.sessions.set(file, session)
       return this.snapshot(session, owner)
     })
@@ -411,6 +439,7 @@ export class DocumentStore {
     return [...this.sessions.values()].some((s) => s.owner === owner && s.dirty)
   }
   abandon(owner: number) {
+    this.closedOwners.add(owner)
     for (const session of this.sessions.values())
       if (session.owner === owner) this.sessions.delete(session.path)
   }

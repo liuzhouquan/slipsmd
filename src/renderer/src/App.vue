@@ -13,6 +13,7 @@ import type {
   NoteLocation,
 } from '../../shared/types'
 import { fragmentOf } from '../../shared/anchors'
+import { replaceFolderPrefix } from '../../shared/folder-paths'
 import EditorPane from './components/EditorPane.vue'
 import FileTree from './components/FileTree.vue'
 import Icon from './components/Icon.vue'
@@ -67,6 +68,7 @@ const history = ref<NoteLocation[]>([])
 const historyIndex = ref(-1)
 let pendingNavigation: NoteLocation | undefined
 const dirtyPaths = new Set<string>()
+const relocationStages = new Map<string, Promise<void>>()
 let unsubscribe: () => void
 let systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
 function applyTheme() {
@@ -156,26 +158,57 @@ async function showMoveFolder(folder: string) {
 }
 function applyFolderMove(previous: string, nextPath: string) {
   if (previous === nextPath) return
-  if (creationFolder.value) {
-    const normalizedPrev = previous.replace(/[\\/]+$/, '')
-    const normalizedCur = creationFolder.value.replace(/[\\/]+$/, '')
-    if (normalizedCur === normalizedPrev) creationFolder.value = nextPath
-    else if (
-      normalizedCur.startsWith(normalizedPrev + '/') ||
-      normalizedCur.startsWith(normalizedPrev + '\\')
-    ) {
-      const suffix = normalizedCur.slice(normalizedPrev.length)
-      creationFolder.value = nextPath.replace(/[\\/]+$/, '') + suffix
+  const mapped = (file: string) => replaceFolderPrefix(file, previous, nextPath) ?? file
+  mainPositions.moveFolder(previous, nextPath)
+  rightPositions.moveFolder(previous, nextPath)
+  history.value = history.value.map((visit) => ({ ...visit, path: mapped(visit.path) }))
+  if (pendingNavigation)
+    pendingNavigation = { ...pendingNavigation, path: mapped(pendingNavigation.path) }
+  if (creationFolder.value) creationFolder.value = mapped(creationFolder.value)
+  const mapNodes = (nodes: FileNode[]): FileNode[] =>
+    nodes.map((node) => ({
+      ...node,
+      path: mapped(node.path),
+      ...(node.children ? { children: mapNodes(node.children) } : {}),
+    }))
+  if (workspace.value) {
+    const root = mapped(workspace.value.root)
+    workspace.value = {
+      ...workspace.value,
+      root,
+      name: basename(root),
+      tree: mapNodes(workspace.value.tree),
     }
   }
 }
 function applyMove(previous: string, doc: DocumentSnapshot) {
   if (previous === doc.path) return
+  const pane =
+    mainDoc.value?.path === previous
+      ? mainPane.value
+      : rightDoc.value?.path === previous
+        ? rightPane.value
+        : undefined
+  if (!doc.readOnly && pane?.dirty) {
+    // Another window may have typed after the store's clean-session check. Carry that
+    // text into the remounted pane and make every save wait for staging at the new path.
+    doc = { ...doc, text: pane.getText(), dirty: true }
+    const handoff = api.stageDocument(doc.path, doc.text, doc.revision)
+    relocationStages.set(doc.path, handoff)
+    const clear = () => {
+      if (relocationStages.get(doc.path) === handoff) relocationStages.delete(doc.path)
+    }
+    void handoff.then(clear, (e) => {
+      clear()
+      notify('位置已更新，但编辑暂未保存：' + (e as Error).message, true)
+    })
+  }
   if (mainDoc.value?.path === previous) mainPane.value?.rememberPosition()
   if (rightDoc.value?.path === previous) rightPane.value?.rememberPosition()
   mainPositions.move(previous, doc.path)
   rightPositions.move(previous, doc.path)
   dirtyPaths.delete(previous)
+  if (doc.dirty) dirtyPaths.add(doc.path)
   if (mainDoc.value?.path === previous) {
     creationFolder.value = null
     mainDoc.value = doc
@@ -883,6 +916,7 @@ onBeforeUnmount(() => {
               ref="mainPane"
               :document="mainDoc"
               :positions="mainPositions"
+              :handoff="relocationStages.get(mainDoc.path)"
               :actions-disabled="busy"
               :blocked="relocating || (creating && createKind === 'file')"
               :files="allFiles"
@@ -960,6 +994,7 @@ onBeforeUnmount(() => {
               ref="rightPane"
               :document="rightDoc"
               :positions="rightPositions"
+              :handoff="relocationStages.get(rightDoc.path)"
               :actions-disabled="busy"
               :blocked="relocating || (creating && createKind === 'file')"
               :files="allFiles"

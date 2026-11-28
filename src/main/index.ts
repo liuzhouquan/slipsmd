@@ -137,7 +137,8 @@ async function grantFolder(state: WindowState, candidate: string): Promise<strin
   if (lstat.isSymbolicLink() || !lstat.isDirectory())
     throw new Error('源路径不是可移动的普通文件夹。')
   const canonical = await fs.realpath(candidate)
-  if (!isInside(state.root, canonical)) throw new Error('请通过打开文件或工作区授权访问此路径。')
+  if (replaceFolderPrefix(canonical, state.root, state.root) === null)
+    throw new Error('请通过打开文件或工作区授权访问此路径。')
   return canonical
 }
 async function persistSettings() {
@@ -153,9 +154,19 @@ async function setWorkspace(state: WindowState, root: string) {
   const canonical = await fs.realpath(root)
   const stat = await fs.stat(canonical)
   if (!stat.isDirectory()) throw new Error('请选择文件夹。')
-  await state.watcher?.close()
+  await watchWorkspace(state, canonical)
+  settings.recentWorkspaces = [
+    canonical,
+    ...settings.recentWorkspaces.filter((p) => p !== canonical),
+  ].slice(0, 8)
+  await persistSettings()
+}
+async function watchWorkspace(state: WindowState, canonical: string) {
+  const previous = state.watcher
+  state.watcher = undefined
   state.root = canonical
   releaseIndexes()
+  await previous?.close()
   let timer: ReturnType<typeof setTimeout>
   state.watcher = watch(canonical, {
     ignoreInitial: true,
@@ -175,11 +186,6 @@ async function setWorkspace(state: WindowState, root: string) {
   state.watcher.on('error', (error) =>
     console.error('Workspace watcher:', (error as Error).message),
   )
-  settings.recentWorkspaces = [
-    canonical,
-    ...settings.recentWorkspaces.filter((p) => p !== canonical),
-  ].slice(0, 8)
-  await persistSettings()
 }
 async function openWindow(file?: string, root?: string | null, anchor?: string) {
   if (file) {
@@ -275,6 +281,20 @@ function handle(name: string, callback: (state: WindowState, ...args: any[]) => 
       console.error(name, (error as Error).message)
       return { ok: false, error: (error as Error).message }
     }
+  })
+}
+let relocationQueue: Promise<unknown> = Promise.resolve()
+function handleRelocation(name: string, callback: Parameters<typeof handle>[1]) {
+  handle(name, (state, ...args) => {
+    // Include authorization and post-move window/settings updates in the same transaction order.
+    const task = relocationQueue
+      .catch(() => {})
+      .then(() => {
+        if (state.win.isDestroyed()) throw new Error('窗口已关闭，请在当前窗口重试。')
+        return callback(state, ...args)
+      })
+    relocationQueue = task
+    return task
   })
 }
 function registerHandlers() {
@@ -378,7 +398,7 @@ function registerHandlers() {
     if (previous !== document.text) invalidateLinks(file)
     return document
   })
-  handle('moveDocument', async (state, candidate, destination) => {
+  handleRelocation('moveDocument', async (state, candidate, destination) => {
     const file = await grant(state, candidate)
     if (
       [...states.values()].some(
@@ -421,13 +441,14 @@ function registerHandlers() {
     broadcast({ type: 'filesystem' })
     return { document, warning }
   })
-  handle('moveFolder', async (state, candidate, destination) => {
+  handleRelocation('moveFolder', async (state, candidate, destination) => {
     const folder = await grantFolder(state, candidate)
     const target = await folderMoveTarget(folder, state.root, destination)
     if (folder === target) return { path: target, warning: null }
     const moved = await store.relocateFolder(folder, target)
     invalidateLinks(folder)
     invalidateLinks(target)
+    let warning: string | null = null
     for (const current of states.values()) {
       const nextAllowed = new Set<string>()
       for (const entry of current.allowed)
@@ -435,6 +456,17 @@ function registerHandlers() {
       current.allowed = nextAllowed
       if (current.initial)
         current.initial = replaceFolderPrefix(current.initial, folder, target) ?? current.initial
+      const root = current.root && replaceFolderPrefix(current.root, folder, target)
+      if (root) {
+        try {
+          await watchWorkspace(current, root)
+        } catch (error) {
+          current.root = root
+          releaseIndexes()
+          console.error('Move folder watcher:', error)
+          warning = '文件夹已移动，但文件监听未能重建；请重新打开工作区。'
+        }
+      }
       for (const item of moved) {
         send(current, {
           type: 'relocated',
@@ -453,8 +485,12 @@ function registerHandlers() {
         return updated ? { ...pin, path: updated, name: path.basename(updated) } : pin
       }),
     )
+    settings.recentWorkspaces = [
+      ...new Set(
+        settings.recentWorkspaces.map((root) => replaceFolderPrefix(root, folder, target) ?? root),
+      ),
+    ]
     broadcast({ type: 'settings', settings })
-    let warning: string | null = null
     try {
       await persistSettings()
     } catch (error) {
@@ -711,10 +747,16 @@ if (hasInstanceLock)
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== 'ENOENT') console.error('Settings:', error)
       }
-      store = new DocumentStore(path.join(app.getPath('userData'), 'drafts'), (document) => {
-        invalidateLinks(document.path)
-        broadcast({ type: 'document', document })
-      })
+      store = new DocumentStore(
+        path.join(app.getPath('userData'), 'drafts'),
+        (document) => {
+          invalidateLinks(document.path)
+          broadcast({ type: 'document', document })
+        },
+        app.isPackaged
+          ? path.join(process.resourcesPath, 'native/rename-folder')
+          : path.join(here, '../native/rename-folder'),
+      )
       registerHandlers()
       Menu.setApplicationMenu(
         Menu.buildFromTemplate([

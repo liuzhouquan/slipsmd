@@ -11,9 +11,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "predev": "node scripts/build-native.mjs",
     "dev": "electron-vite dev",
-    "build": "npm run typecheck && node scripts/licenses.mjs && electron-vite build",
+    "build": "npm run typecheck && node scripts/build-native.mjs && node scripts/licenses.mjs && electron-vite build",
     "typecheck": "vue-tsc --noEmit",
+    "pretest": "node scripts/build-native.mjs",
     "test": "vitest run",
     "test:desktop": "node scripts/desktop.mjs",
     "benchmark:index": "node scripts/benchmark-index.mjs",

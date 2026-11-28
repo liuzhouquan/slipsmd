@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onBeforeUnmount, watch } from 'vue'
+import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue'
 import { EditorState, Compartment, Prec } from '@codemirror/state'
 import {
   EditorView,
@@ -32,6 +32,7 @@ const props = defineProps<{
   positions: ReadingPositions
   blocked?: boolean
   actionsDisabled?: boolean
+  handoff?: Promise<void>
 }>()
 const emit = defineEmits<{
   saved: [doc: DocumentSnapshot]
@@ -48,16 +49,30 @@ let positionTracker: ReturnType<typeof trackReadingPosition> | undefined
 let indexedDocument: EditorState['doc'] | undefined
 let headings: HeadingAnchor[] = []
 const dirty = ref(props.document.dirty)
+const initialHandoff = props.handoff
+const handoffPending = ref(!!initialHandoff)
+const interactionBlocked = computed(() => !!props.blocked || handoffPending.value)
 const source = new Compartment()
 const access = new Compartment()
 let view: EditorView
-let pending = Promise.resolve()
+let pending = initialHandoff ?? Promise.resolve()
 let timer: ReturnType<typeof setTimeout> | undefined
 let generation = 0
 let destroyed = false
 let uploading = 0
 let applying = false
 let revision = props.document.revision
+if (initialHandoff)
+  void initialHandoff.then(
+    () => {
+      handoffPending.value = false
+      if (!destroyed) timer = setTimeout(() => void save(), 1000)
+    },
+    (e) => {
+      handoffPending.value = false
+      if (!destroyed) error.value = '位置已更新，但编辑暂未保存：' + (e as Error).message
+    },
+  )
 const text = () => view?.state.doc.toString() ?? props.document.text
 function jumpToAnchor(anchor: string) {
   if (!view) return false
@@ -105,6 +120,10 @@ async function save(): Promise<boolean> {
   clearTimeout(timer)
   if (!dirty.value || props.document.readOnly) return true
   const version = generation
+  if (initialHandoff)
+    pending = pending.catch(() =>
+      window.slipsmd.stageDocument(props.document.path, text(), revision),
+    )
   const operation = pending.then(async () => {
     const result = await window.slipsmd.saveDocument(props.document.path)
     revision = result.revision
@@ -166,7 +185,7 @@ function apply(doc: DocumentSnapshot) {
   emit('change', doc.path, doc.dirty)
 }
 function wrap(before: string, after = before) {
-  if (props.document.readOnly || props.blocked) return false
+  if (props.document.readOnly || interactionBlocked.value) return false
   const range = view.state.selection.main
   const selected = view.state.sliceDoc(range.from, range.to)
   view.dispatch({
@@ -221,7 +240,7 @@ function toggleSource() {
 }
 async function pasteImage(event: ClipboardEvent) {
   const item = [...(event.clipboardData?.items ?? [])].find((i) => i.type.startsWith('image/'))
-  if (!item || props.document.readOnly || props.blocked) return
+  if (!item || props.document.readOnly || interactionBlocked.value) return
   event.preventDefault()
   const file = item.getAsFile()
   if (!file) return
@@ -294,8 +313,8 @@ onMounted(() => {
         Prec.highest(keymap.of(completionKeymap)),
         EditorView.lineWrapping,
         access.of([
-          EditorState.readOnly.of(props.document.readOnly || props.blocked),
-          EditorView.editable.of(!props.document.readOnly && !props.blocked),
+          EditorState.readOnly.of(props.document.readOnly || interactionBlocked.value),
+          EditorView.editable.of(!props.document.readOnly && !interactionBlocked.value),
         ]),
         EditorView.contentAttributes.of({ 'aria-label': 'Markdown 编辑器', spellcheck: 'false' }),
         keymap.of([
@@ -359,7 +378,7 @@ watch(
   },
 )
 watch(
-  () => props.document.readOnly || !!props.blocked,
+  () => props.document.readOnly || interactionBlocked.value,
   (readOnly) => {
     view?.dispatch({
       effects: access.reconfigure([
@@ -403,7 +422,7 @@ defineExpose({
           class="icon-button"
           aria-label="重命名或移动笔记"
           :title="document.readOnly ? '请回原编辑窗口重命名或移动' : '重命名或移动笔记'"
-          :disabled="document.readOnly || blocked || actionsDisabled"
+          :disabled="document.readOnly || interactionBlocked || actionsDisabled"
           @click="emit('relocate', document.path)"
         >
           <Icon name="rename" :size="16" /></button

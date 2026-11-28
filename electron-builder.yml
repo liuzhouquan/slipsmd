@@ -20,6 +20,9 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
 linux:
+  extraResources:
+    - from: out/native/rename-folder
+      to: native/rename-folder
   icon: build/icon.png
   target: tar.gz
   category: Office
