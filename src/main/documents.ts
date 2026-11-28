@@ -1,14 +1,21 @@
 import fs from 'node:fs/promises'
 import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import writeFileAtomic from 'write-file-atomic'
-import { renameFolderNoReplace } from './folder-rename'
+import { folderRenameHelperName, renameFolderNoReplace } from './folder-rename'
 import { replaceFolderPrefix } from '../shared/folder-paths'
 import type { DocumentSnapshot } from '../shared/types'
 
 export const digest = (bytes: Uint8Array | string) =>
   createHash('sha256').update(bytes).digest('hex')
 const MAX_BYTES = 20 * 1024 * 1024
+// Conservative rejection only; actual session identities and migration stay ordinal.
+const guardedFolderContains = (folder: string, candidate: string) =>
+  replaceFolderPrefix(
+    process.platform === 'win32' ? candidate.toLowerCase() : candidate,
+    process.platform === 'win32' ? folder.toLowerCase() : folder,
+    folder,
+  ) !== null
 interface Session {
   path: string
   text: string
@@ -25,10 +32,14 @@ export class DocumentStore {
   private structureBarrier: Promise<unknown> = Promise.resolve()
   private activeOperations = new Set<Promise<unknown>>()
   private closedOwners = new Set<number>()
+  private images = new Map<
+    string,
+    { path: string; owner: number; uploading: boolean; uploaded: boolean }
+  >()
   constructor(
     private recoveryDir: string,
     private changed: (doc: DocumentSnapshot) => void = () => {},
-    private folderRenameHelper = path.resolve('out/native/rename-folder'),
+    private folderRenameHelper = path.resolve('out/native', folderRenameHelperName),
   ) {}
   private operation<T>(operation: () => Promise<T>): Promise<T> {
     const task = this.structureBarrier.then(operation)
@@ -82,6 +93,37 @@ export class DocumentStore {
     if (!session || session.owner !== owner)
       throw new Error('此文件已在另一个窗口编辑，请回到原窗口。')
     return session
+  }
+  async beginImage(file: string, owner: number) {
+    return this.serial(file, async () => {
+      this.owned(file, owner)
+      const token = randomUUID()
+      this.images.set(token, { path: file, owner, uploading: false, uploaded: false })
+      return token
+    })
+  }
+  private image(token: string, owner: number) {
+    const image = this.images.get(token)
+    if (!image || image.owner !== owner) throw new Error('图片处理请求已失效，请重新粘贴。')
+    return image
+  }
+  startImageUpload(token: string, owner: number) {
+    const image = this.image(token, owner)
+    this.owned(image.path, owner)
+    if (image.uploaded) throw new Error('该图片请求已提交，请重新粘贴。')
+    image.uploading = true
+    image.uploaded = true
+    return image.path
+  }
+  finishImageUpload(token: string, owner: number) {
+    const image = this.image(token, owner)
+    image.uploading = false
+    if (this.closedOwners.has(owner)) this.images.delete(token)
+  }
+  endImage(token: string, owner: number) {
+    const image = this.image(token, owner)
+    if (image.uploading) throw new Error('图片仍在处理中，请稍后重试。')
+    this.images.delete(token)
   }
   private async assertVacant(file: string) {
     const key = process.platform === 'win32' ? file.toLowerCase() : file
@@ -241,6 +283,8 @@ export class DocumentStore {
     return this.serial(file, async () => {
       const session = this.sessions.get(file)
       if (session?.owner === owner) {
+        if ([...this.images.values()].some((image) => image.path === file))
+          throw new Error('图片仍在处理中，请等待完成后再关闭笔记。')
         if (session.dirty) throw new Error('请先保存或另存当前文档。')
         this.sessions.delete(file)
       }
@@ -254,6 +298,8 @@ export class DocumentStore {
     const lock = (index: number): Promise<DocumentSnapshot> =>
       index < paths.length ? this.queued(paths[index], () => lock(index + 1)) : move()
     const move = async () => {
+      if ([...this.images.values()].some((image) => image.path === file || image.path === target))
+        throw new Error('笔记正在处理图片，请等待图片完成后再移动。')
       const session = this.owned(file, owner)
       if (session.dirty) throw new Error('请先保存当前笔记，再重命名或移动。')
       if (file === target) return this.snapshot(session, owner)
@@ -319,14 +365,27 @@ export class DocumentStore {
   ): Promise<{ previous: string; document: DocumentSnapshot; owner: number }[]> {
     if (sourceDir === targetDir) return []
     return this.exclusive(async () => {
+      const ambiguousSource = (candidate: string) =>
+        guardedFolderContains(sourceDir, candidate) &&
+        replaceFolderPrefix(candidate, sourceDir, sourceDir) === null
+      if (
+        [...this.sessions.keys(), ...[...this.images.values()].map((image) => image.path)].some(
+          ambiguousSource,
+        )
+      )
+        throw new Error('来源路径大小写与活动笔记不一致，请重新打开相关笔记后再移动。')
+      if (
+        [...this.images.values()].some(
+          (image) =>
+            guardedFolderContains(sourceDir, image.path) ||
+            guardedFolderContains(targetDir, image.path),
+        )
+      )
+        throw new Error('文件夹内有笔记正在处理图片，请等待图片完成后再移动。')
       const affected = [...this.sessions.values()].filter(
         (s) => replaceFolderPrefix(s.path, sourceDir, sourceDir) !== null,
       )
-      if (
-        [...this.sessions.values()].some(
-          (s) => replaceFolderPrefix(s.path, targetDir, targetDir) !== null,
-        )
-      )
+      if ([...this.sessions.values()].some((s) => guardedFolderContains(targetDir, s.path)))
         throw new Error('目标路径下已有打开的笔记，请选择其他位置。')
       let beforeStat
       try {
@@ -363,9 +422,11 @@ export class DocumentStore {
             draft.path.includes('\0')
           )
             throw new Error('恢复草稿路径无效；请先备份应用数据目录，再移动文件夹。')
-          if (replaceFolderPrefix(draft.path, targetDir, targetDir) !== null)
+          if (guardedFolderContains(targetDir, draft.path))
             throw new Error('目标路径下存在恢复草稿，请先恢复或备份该草稿，再使用此路径。')
-          if (replaceFolderPrefix(draft.path, sourceDir, sourceDir) !== null)
+          if (ambiguousSource(draft.path))
+            throw new Error('来源路径大小写与恢复草稿不一致，请先备份并重新打开相关笔记后再移动。')
+          if (guardedFolderContains(sourceDir, draft.path))
             throw new Error('文件夹内存在未恢复的草稿，请先打开并保存或处理该笔记后再移动。')
         }
       } catch (error) {
@@ -440,6 +501,8 @@ export class DocumentStore {
   }
   abandon(owner: number) {
     this.closedOwners.add(owner)
+    for (const [token, image] of this.images)
+      if (image.owner === owner && !image.uploading) this.images.delete(token)
     for (const session of this.sessions.values())
       if (session.owner === owner) this.sessions.delete(session.path)
   }

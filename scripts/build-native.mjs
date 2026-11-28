@@ -3,9 +3,16 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-// Windows uses the platform directory rename; Linux needs RENAME_NOREPLACE.
+const root = fileURLToPath(new URL('../', import.meta.url))
+// Windows uses a fixed .NET API bridge; Linux needs RENAME_NOREPLACE.
+if (process.platform === 'win32') {
+  await fs.mkdir(path.join(root, 'out/native'), { recursive: true })
+  await fs.copyFile(
+    path.join(root, 'native/move-folder.ps1'),
+    path.join(root, 'out/native/move-folder.ps1'),
+  )
+}
 if (process.platform === 'linux') {
-  const root = fileURLToPath(new URL('../', import.meta.url))
   const output = path.join(root, 'out/native')
   await fs.mkdir(output, { recursive: true })
   const result = spawnSync(

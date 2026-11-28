@@ -73,6 +73,7 @@ export interface NoteLocation {
   anchor?: string
 }
 export type AppEvent =
+  | { type: 'warning'; message: string }
   | { type: 'navigate'; path: string; anchor?: string }
   | { type: 'filesystem' }
   | { type: 'document'; document: DocumentSnapshot }
@@ -106,7 +107,9 @@ export interface DesktopAPI {
   capture(text: string): Promise<Capture[]>
   archiveCapture(id: string, target: string): Promise<Capture[]>
   image(path: string, src: string): Promise<string>
-  uploadImage(path: string, dataUrl: string): Promise<string>
+  beginImage(path: string): Promise<string>
+  uploadImage(token: string, dataUrl: string): Promise<string>
+  endImage(token: string, committed: boolean): Promise<void>
   updateSettings(
     patch: Partial<Pick<Settings, 'theme' | 'imageMode' | 'picgoUrl'>>,
   ): Promise<Settings>

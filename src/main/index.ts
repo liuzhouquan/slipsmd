@@ -6,6 +6,8 @@ import { randomUUID } from 'node:crypto'
 import { watch, type FSWatcher } from 'chokidar'
 import writeFileAtomic from 'write-file-atomic'
 import { DocumentStore, digest } from './documents'
+import { folderRenameHelperName } from './folder-rename'
+import { waitForWatcherReady } from './workspace-watcher'
 import { extractLinks, isInside, resolveNote } from './links'
 import { LinkIndex } from './link-index'
 import { importLegacyProfiles } from './migration'
@@ -30,8 +32,10 @@ interface WindowState {
   initial: string | null
   anchor?: string
   watcher?: FSWatcher
+  watcherAbort?: AbortController
 }
 const states = new Map<number, WindowState>()
+const pendingImageFiles = new Map<string, { file: string; owner: number }>()
 const indexes = new Map<string, LinkIndex>()
 const rootKey = (root: string) => (process.platform === 'win32' ? root.toLowerCase() : root)
 function indexFor(root: string) {
@@ -154,21 +158,38 @@ async function setWorkspace(state: WindowState, root: string) {
   const canonical = await fs.realpath(root)
   const stat = await fs.stat(canonical)
   if (!stat.isDirectory()) throw new Error('请选择文件夹。')
-  await watchWorkspace(state, canonical)
+  const previous = state.root
+  try {
+    await watchWorkspace(state, canonical)
+  } catch (error) {
+    // Choosing a new root may fail before any user data moves. Retain the old
+    // workspace; directory relocation calls watchWorkspace directly instead.
+    state.root = previous
+    releaseIndexes()
+    if (previous && !state.win.isDestroyed())
+      await watchWorkspace(state, previous).catch((restoreError) =>
+        console.error('Restore watcher:', restoreError),
+      )
+    throw error
+  }
   settings.recentWorkspaces = [
     canonical,
     ...settings.recentWorkspaces.filter((p) => p !== canonical),
   ].slice(0, 8)
   await persistSettings()
 }
-async function watchWorkspace(state: WindowState, canonical: string) {
+async function watchWorkspace(state: WindowState, canonical: string, afterMove = false) {
   const previous = state.watcher
+  state.watcherAbort?.abort()
+  const abort = new AbortController()
+  state.watcherAbort = abort
   state.watcher = undefined
   state.root = canonical
   releaseIndexes()
   await previous?.close()
+  if (state.win.isDestroyed() || abort.signal.aborted) return
   let timer: ReturnType<typeof setTimeout>
-  state.watcher = watch(canonical, {
+  const watcher = watch(canonical, {
     ignoreInitial: true,
     followSymlinks: false,
     depth: 24,
@@ -178,16 +199,30 @@ async function watchWorkspace(state: WindowState, canonical: string) {
         .split(path.sep)
         .some((part) => part.startsWith('.') || excluded.has(part)),
   })
-  state.watcher.on('all', (_event, file) => {
+  state.watcher = watcher
+  watcher.on('all', (_event, file) => {
     if (_event.endsWith('Dir') || /\.(md|markdown)$/i.test(file)) invalidateLinks(file)
     clearTimeout(timer)
     timer = setTimeout(() => send(state, { type: 'filesystem' }), 300)
   })
-  state.watcher.on('error', (error) =>
-    console.error('Workspace watcher:', (error as Error).message),
-  )
+  watcher.on('error', (error) => {
+    console.error('Workspace watcher:', (error as Error).message)
+    if (state.watcher === watcher)
+      send(state, {
+        type: 'warning',
+        message: afterMove
+          ? '文件夹已移动，但文件监听失败；请重新打开工作区。'
+          : '工作区文件监听失败；请重新打开工作区。',
+      })
+  })
+  try {
+    await waitForWatcherReady(watcher, abort.signal)
+  } catch (error) {
+    if (state.watcher === watcher) state.watcher = undefined
+    throw error
+  }
 }
-async function openWindow(file?: string, root?: string | null, anchor?: string) {
+async function createWindow(file?: string, root?: string | null, anchor?: string) {
   if (file) {
     const owner = store.owner(file)
     const existing = owner ? states.get(owner) : undefined
@@ -223,7 +258,18 @@ async function openWindow(file?: string, root?: string | null, anchor?: string) 
     anchor,
   }
   states.set(win.webContents.id, state)
-  if (root) await setWorkspace(state, root)
+  if (root) {
+    try {
+      await setWorkspace(state, root)
+    } catch (error) {
+      state.watcherAbort?.abort()
+      await state.watcher?.close()
+      states.delete(windowId)
+      releaseIndexes()
+      win.destroy()
+      throw error
+    }
+  }
   win.once('ready-to-show', () => win.show())
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
@@ -240,7 +286,10 @@ async function openWindow(file?: string, root?: string | null, anchor?: string) 
   win.on('closed', () => {
     const released = store.ownedPaths(windowId)
     store.abandon(windowId)
+    for (const [token, image] of pendingImageFiles)
+      if (image.owner === windowId) pendingImageFiles.delete(token)
     for (const file of released) invalidateLinks(file)
+    state.watcherAbort?.abort()
     void state.watcher?.close()
     states.delete(windowId)
     releaseIndexes()
@@ -284,17 +333,18 @@ function handle(name: string, callback: (state: WindowState, ...args: any[]) => 
   })
 }
 let structureQueue: Promise<unknown> = Promise.resolve()
+function enqueueStructure<T>(operation: () => Promise<T>): Promise<T> {
+  const task = structureQueue.catch(() => {}).then(operation)
+  structureQueue = task
+  return task
+}
 function handleStructure(name: string, callback: Parameters<typeof handle>[1]) {
   handle(name, (state, ...args) => {
     // Include authorization and post-write window/settings updates in the same operation order.
-    const task = structureQueue
-      .catch(() => {})
-      .then(() => {
-        if (state.win.isDestroyed()) throw new Error('窗口已关闭，请在当前窗口重试。')
-        return callback(state, ...args)
-      })
-    structureQueue = task
-    return task
+    return enqueueStructure(async () => {
+      if (state.win.isDestroyed()) throw new Error('窗口已关闭，请在当前窗口重试。')
+      return callback(state, ...args)
+    })
   })
 }
 function registerHandlers() {
@@ -305,7 +355,7 @@ function registerHandlers() {
     version: app.getVersion(),
     anchor: state.anchor,
   }))
-  handle('openFolder', async (state) => {
+  handleStructure('openFolder', async (state) => {
     const result = await dialog.showOpenDialog(state.win, { properties: ['openDirectory'] })
     if (result.canceled) return null
     await setWorkspace(state, result.filePaths[0])
@@ -348,14 +398,14 @@ function registerHandlers() {
     broadcast({ type: 'settings', settings })
     return settings
   })
-  handle('openPin', async (state, id, newWindow = false) => {
+  handleStructure('openPin', async (state, id, newWindow = false) => {
     assertText(id, 100)
     if (typeof newWindow !== 'boolean') throw new Error('窗口参数无效。')
     const pin = settings.pins.find((item) => item.id === id)
     if (!pin) throw new Error('快捷方式已被移除，请刷新后重试。')
     const target = await resolvePin(pin)
     if (newWindow) {
-      await openWindow(
+      await createWindow(
         pin.kind === 'file' ? target : undefined,
         pin.kind === 'folder'
           ? target
@@ -459,7 +509,7 @@ function registerHandlers() {
       const root = current.root && replaceFolderPrefix(current.root, folder, target)
       if (root) {
         try {
-          await watchWorkspace(current, root)
+          await watchWorkspace(current, root, true)
         } catch (error) {
           current.root = root
           releaseIndexes()
@@ -539,12 +589,12 @@ function registerHandlers() {
     state.allowed.add(await fs.realpath(result.filePath))
     return result.filePath
   })
-  handle('openWindow', async (state, candidate, anchor) => {
+  handleStructure('openWindow', async (state, candidate, anchor) => {
     if (anchor !== undefined) {
       assertText(anchor, 2048)
       if (!candidate) throw new Error('请先选择目标笔记。')
     }
-    return openWindow(candidate ? await grant(state, candidate) : undefined, state.root, anchor)
+    return createWindow(candidate ? await grant(state, candidate) : undefined, state.root, anchor)
   })
   handle('resolveLink', async (state, source, href) => {
     const file = await grant(state, source)
@@ -617,45 +667,63 @@ function registerHandlers() {
     if ((await fs.stat(resolved)).size > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。')
     return `data:${mime[ext]};base64,${(await fs.readFile(resolved)).toString('base64')}`
   })
-  handle('uploadImage', async (state, candidate, dataUrl) => {
-    const doc = await grant(state, candidate)
-    assertText(dataUrl, 30 * 1024 * 1024)
-    const match = /^data:image\/(png|jpeg|gif|webp);base64,([a-z\d+/=\r\n]+)$/i.exec(dataUrl)
-    if (!match) throw new Error('剪贴板没有受支持的图片。')
-    const bytes = Buffer.from(match[2], 'base64')
-    if (bytes.length > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。')
-    const filename = `${digest(bytes).slice(0, 16)}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`
-    if (settings.imageMode === 'local') {
-      const dir = path.join(path.dirname(doc), 'assets')
-      await fs.mkdir(dir, { recursive: true })
-      const realDir = await fs.realpath(dir)
-      if (!isInside(state.root ?? path.dirname(doc), realDir))
-        throw new Error('附件目录不在已授权范围。')
-      const target = path.join(realDir, filename)
-      try {
-        await fs.writeFile(target, bytes, { flag: 'wx' })
-      } catch (e) {
-        if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+  handle('beginImage', async (state, candidate) =>
+    store.beginImage(await grant(state, candidate), state.win.webContents.id),
+  )
+  handle('endImage', async (state, token, committed) => {
+    assertText(token, 100)
+    if (typeof committed !== 'boolean') throw new Error('图片确认状态无效。')
+    store.endImage(token, state.win.webContents.id)
+    const pending = pendingImageFiles.get(token)
+    pendingImageFiles.delete(token)
+    if (committed && pending) await fs.rm(pending.file, { force: true })
+  })
+  handle('uploadImage', async (state, token, dataUrl) => {
+    assertText(token, 100)
+    const owner = state.win.webContents.id
+    const doc = store.startImageUpload(token, owner)
+    try {
+      assertText(dataUrl, 30 * 1024 * 1024)
+      const match = /^data:image\/(png|jpeg|gif|webp);base64,([a-z\d+/=\r\n]+)$/i.exec(dataUrl)
+      if (!match) throw new Error('剪贴板没有受支持的图片。')
+      const bytes = Buffer.from(match[2], 'base64')
+      if (bytes.length > 20 * 1024 * 1024) throw new Error('图片超过 20 MB。')
+      const filename = `${digest(bytes).slice(0, 16)}.${match[1] === 'jpeg' ? 'jpg' : match[1]}`
+      if (settings.imageMode === 'local') {
+        const dir = path.join(path.dirname(doc), 'assets')
+        await fs.mkdir(dir, { recursive: true })
+        const realDir = await fs.realpath(dir)
+        if (!isInside(state.root ?? path.dirname(doc), realDir))
+          throw new Error('附件目录不在已授权范围。')
+        const target = path.join(realDir, filename)
+        try {
+          await fs.writeFile(target, bytes, { flag: 'wx' })
+        } catch (e) {
+          if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
+        }
+        return 'assets/' + filename
       }
-      return 'assets/' + filename
+      const dir = path.join(app.getPath('userData'), 'pending-images')
+      await fs.mkdir(dir, { recursive: true })
+      const temp = path.join(dir, randomUUID() + '-' + filename)
+      pendingImageFiles.set(token, { file: temp, owner })
+      await fs.writeFile(temp, bytes)
+      const response = await fetch(settings.picgoUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ list: [temp] }),
+        signal: AbortSignal.timeout(60000),
+      })
+      const data = (await response.json()) as { success: boolean; result: string[] }
+      if (!response.ok || !data.success || !/^https?:\/\//i.test(data.result?.[0] ?? ''))
+        throw new Error(
+          'PicGo 上传失败。图片已保存在应用 pending-images 目录，可重试粘贴或切换本地保存。',
+        )
+      return new URL(data.result[0]).href
+    } finally {
+      store.finishImageUpload(token, owner)
+      if (state.win.isDestroyed()) pendingImageFiles.delete(token)
     }
-    const dir = path.join(app.getPath('userData'), 'pending-images')
-    await fs.mkdir(dir, { recursive: true })
-    const temp = path.join(dir, randomUUID() + '-' + filename)
-    await fs.writeFile(temp, bytes)
-    const response = await fetch(settings.picgoUrl, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ list: [temp] }),
-      signal: AbortSignal.timeout(60000),
-    })
-    const data = (await response.json()) as { success: boolean; result: string[] }
-    if (!response.ok || !data.success || !/^https?:\/\//i.test(data.result?.[0] ?? ''))
-      throw new Error(
-        'PicGo 上传失败。图片已保存在应用 pending-images 目录，可重试粘贴或切换本地保存。',
-      )
-    await fs.rm(temp, { force: true })
-    return new URL(data.result[0]).href
   })
   handle('updateSettings', async (_state, patch) => {
     if (!patch || typeof patch !== 'object') throw new Error('设置无效。')
@@ -709,7 +777,7 @@ if (!hasInstanceLock) app.quit()
 app.on('second-instance', async (_event, argv) => {
   const candidate = markdownArgument(argv)
   try {
-    if (candidate) await openWindow(await fs.realpath(candidate))
+    if (candidate) await enqueueStructure(async () => createWindow(await fs.realpath(candidate)))
     else {
       const win = BrowserWindow.getAllWindows()[0]
       win?.show()
@@ -754,8 +822,8 @@ if (hasInstanceLock)
           broadcast({ type: 'document', document })
         },
         app.isPackaged
-          ? path.join(process.resourcesPath, 'native/rename-folder')
-          : path.join(here, '../native/rename-folder'),
+          ? path.join(process.resourcesPath, 'native', folderRenameHelperName)
+          : path.join(here, '../native', folderRenameHelperName),
       )
       registerHandlers()
       Menu.setApplicationMenu(
@@ -774,7 +842,12 @@ if (hasInstanceLock)
               {
                 label: '新建窗口',
                 accelerator: 'CmdOrCtrl+Shift+N',
-                click: () => void openWindow(undefined, focused()?.root),
+                click: () => {
+                  const state = focused()
+                  void enqueueStructure(() => createWindow(undefined, state?.root)).catch((error) =>
+                    console.error('Open window:', error),
+                  )
+                },
               },
               { type: 'separator' },
               { label: '保存', accelerator: 'CmdOrCtrl+S', click: () => command('save') },
@@ -797,9 +870,12 @@ if (hasInstanceLock)
       let initial = process.env.SLIPSMD_OPEN_FILE
       const cli = markdownArgument(process.argv)
       if (!initial && cli) initial = await fs.realpath(cli).catch(() => undefined)
-      await openWindow(initial, process.env.SLIPSMD_WORKSPACE)
+      await enqueueStructure(() => createWindow(initial, process.env.SLIPSMD_WORKSPACE))
       app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) void openWindow()
+        if (BrowserWindow.getAllWindows().length === 0)
+          void enqueueStructure(() => createWindow()).catch((error) =>
+            console.error('Open window:', error),
+          )
       })
     })
     .catch((error) => {

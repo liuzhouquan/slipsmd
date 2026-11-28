@@ -197,7 +197,38 @@ describe('authorized move destinations', () => {
   })
 })
 
-describe('folderMoveTarget and DocumentStore.relocateFolder', () => {
+describe('folderMoveTarget and DocumentStore.relocateFolder', { timeout: 45000 }, () => {
+  it.skipIf(process.platform !== 'win32')(
+    'rejects a differently cased orphan target session after its directory disappears',
+    async () => {
+      const source = path.join(root, 'Source')
+      const prior = path.join(root, 'Target')
+      const alias = path.join(root, 'target')
+      await fs.mkdir(source)
+      await fs.mkdir(prior)
+      await fs.writeFile(path.join(source, 'Note.md'), '# Source\n')
+      const old = path.join(prior, 'Note.md')
+      await fs.writeFile(old, '# Other\n')
+      await store.open(old, 2)
+      await fs.unlink(old)
+      await fs.rmdir(prior)
+      await expect(store.relocateFolder(source, alias)).rejects.toThrow('已有打开的笔记')
+      expect(await fs.readFile(path.join(source, 'Note.md'), 'utf8')).toBe('# Source\n')
+    },
+  )
+  it.skipIf(process.platform !== 'win32')(
+    'refuses case-ambiguous source sessions instead of merging or overlooking their identity',
+    async () => {
+      const source = path.join(root, 'Source')
+      const target = path.join(root, 'Target')
+      await fs.mkdir(source)
+      const note = path.join(source, 'Note.md')
+      await fs.writeFile(note, '# Note\n')
+      await store.open(note.replace('Source', 'source'), 1)
+      await expect(store.relocateFolder(source, target)).rejects.toThrow('大小写')
+      expect(await fs.readFile(note, 'utf8')).toBe('# Note\n')
+    },
+  )
   it.skipIf(process.platform === 'win32')(
     'refuses a real POSIX sibling whose name starts with a literal backslash',
     async () => {

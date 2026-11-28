@@ -628,6 +628,7 @@ async function command(name: string) {
   if (name === 'chat') await toggleChat()
 }
 function event(e: AppEvent) {
+  if (e.type === 'warning') notify(e.message, true)
   if (e.type === 'relocated') applyMove(e.previous, e.document)
   if (e.type === 'folderRelocated') applyFolderMove(e.previous, e.path)
   if (e.type === 'settings') settings.value = e.settings

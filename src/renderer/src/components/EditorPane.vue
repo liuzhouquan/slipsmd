@@ -246,26 +246,35 @@ async function pasteImage(event: ClipboardEvent) {
   if (!file) return
   const operation = crypto.randomUUID()
   const placeholder = `![正在处理图片](slipsmd-pending:${operation})`
-  view.dispatch(view.state.replaceSelection(placeholder))
   uploading++
   status.value = '正在处理图片…'
+  let lease: string | undefined
+  let inserted = false
+  let committed = false
   try {
+    lease = await window.slipsmd.beginImage(props.document.path)
+    if (destroyed) return
+    view.dispatch(view.state.replaceSelection(placeholder))
+    inserted = true
     const dataUrl = await new Promise<string>((resolve, reject) => {
       const r = new FileReader()
       r.onload = () => resolve(String(r.result))
       r.onerror = reject
       r.readAsDataURL(file)
     })
-    const url = await window.slipsmd.uploadImage(props.document.path, dataUrl)
+    const url = await window.slipsmd.uploadImage(lease, dataUrl)
     if (destroyed) return
     const index = text().indexOf(placeholder)
-    if (index >= 0)
+    if (index >= 0) {
       view.dispatch({
         changes: { from: index, to: index + placeholder.length, insert: `![图片](${url})` },
       })
+      await pending
+      committed = true
+    }
     status.value = '图片已插入'
   } catch (e) {
-    if (!destroyed) {
+    if (!destroyed && inserted) {
       const index = text().indexOf(placeholder)
       if (index >= 0)
         view.dispatch({
@@ -277,7 +286,20 @@ async function pasteImage(event: ClipboardEvent) {
         })
       error.value = (e as Error).message
     }
+    if (!destroyed && !inserted) error.value = (e as Error).message
   } finally {
+    if (lease) {
+      try {
+        await pending
+      } catch {
+        /* Keep the local text/error and the pending image on staging failure. */
+      }
+      try {
+        await window.slipsmd.endImage(lease, committed)
+      } catch (e) {
+        if (!destroyed) error.value = (e as Error).message
+      }
+    }
     uploading--
   }
 }

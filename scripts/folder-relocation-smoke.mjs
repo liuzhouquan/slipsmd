@@ -3,6 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
+import { closeDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
@@ -13,30 +14,32 @@ const work = path.join(temp, 'Workspace')
 const drafts = path.join(work, '写作', '草稿')
 const archive = path.join(work, '归档')
 const existing = path.join(work, '已有')
-await fs.mkdir(drafts, { recursive: true })
-await fs.mkdir(archive, { recursive: true })
-await fs.mkdir(existing, { recursive: true })
 
 const home = path.join(work, 'Home.md')
 const noteA = path.join(drafts, 'NoteA.md')
 const originalBytes = Buffer.from(
   '\uFEFF# Note A\r\n\r\n[Home](../../Home.md)\r\n\r\n[Closed](Closed.md) · [Other](Other.md)\r\n',
 )
-await fs.writeFile(home, '# Home\n\n[NoteA](写作/草稿/NoteA.md)\n')
-await fs.writeFile(noteA, originalBytes)
-await fs.writeFile(
-  path.join(drafts, 'Closed.md'),
-  '# Closed\n\n' +
-    Array.from({ length: 100 }, (_, i) => `Closed paragraph ${i}: remember this place.`).join(
-      '\n\n',
-    ),
-)
-await fs.writeFile(path.join(drafts, 'Other.md'), '# Other\n')
-await fs.writeFile(path.join(drafts, 'OwnerCloses.md'), '# OwnerCloses\n')
+const initialize = async () => {
+  await fs.mkdir(drafts, { recursive: true })
+  await fs.mkdir(archive, { recursive: true })
+  await fs.mkdir(existing, { recursive: true })
+  await fs.writeFile(home, '# Home\n\n[NoteA](写作/草稿/NoteA.md)\n')
+  await fs.writeFile(noteA, originalBytes)
+  await fs.writeFile(
+    path.join(drafts, 'Closed.md'),
+    '# Closed\n\n' +
+      Array.from({ length: 100 }, (_, i) => `Closed paragraph ${i}: remember this place.`).join(
+        '\n\n',
+      ),
+  )
+  await fs.writeFile(path.join(drafts, 'Other.md'), '# Other\n')
+  await fs.writeFile(path.join(drafts, 'OwnerCloses.md'), '# OwnerCloses\n')
+  await fs.mkdir(sub)
+  await fs.writeFile(path.join(sub, 'SubNote.md'), '# SubNote\n\n[Home](Home.md)\n')
+  await fs.writeFile(path.join(sub, 'Home.md'), '# SubHome\n')
+}
 const sub = path.join(drafts, 'Sub')
-await fs.mkdir(sub)
-await fs.writeFile(path.join(sub, 'SubNote.md'), '# SubNote\n\n[Home](Home.md)\n')
-await fs.writeFile(path.join(sub, 'Home.md'), '# SubHome\n')
 
 const env = {
   ...process.env,
@@ -137,6 +140,7 @@ async function expectDiskText(file, text) {
 }
 
 try {
+  await initialize()
   application = await launchApp()
   const page = await application.firstWindow()
   page.on('pageerror', (error) => errors.push(error.message))
@@ -371,15 +375,8 @@ try {
 } finally {
   if (application) {
     await application.evaluate(() => globalThis.__folderRace?.restore()).catch(() => {})
-    await Promise.race([
-      application.close(),
-      new Promise((resolve) => {
-        const t = setTimeout(resolve, 5000)
-        t.unref()
-      }),
-    ]).catch(() => {})
   }
-  await fs.rm(temp, { recursive: true, force: true })
+  await closeDesktopFixture(application, temp)
 }
 
 async function expectPathMissing(p) {

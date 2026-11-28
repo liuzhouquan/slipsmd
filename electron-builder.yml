@@ -12,6 +12,9 @@ files:
   - THIRD_PARTY_NOTICES.md
 asar: true
 win:
+  extraResources:
+    - from: out/native/move-folder.ps1
+      to: native/move-folder.ps1
   icon: build/icon.ico
   target:
     - nsis

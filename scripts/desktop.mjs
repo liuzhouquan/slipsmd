@@ -6,6 +6,8 @@ for (const script of [
   'scripts/positions-smoke.mjs',
   'scripts/relocation-smoke.mjs',
   'scripts/folder-relocation-smoke.mjs',
+  'scripts/folder-image-smoke.mjs',
+  'scripts/folder-workspace-smoke.mjs',
   'scripts/creation-smoke.mjs',
   'scripts/anchors-smoke.mjs',
   'scripts/index-smoke.mjs',
