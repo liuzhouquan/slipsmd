@@ -14,10 +14,12 @@
 ## 实际验证
 
 - Linux/WSL，隔离 Xvfb :98 的真实 Electron，默认 2,000 笔记／40 目录／4,013 行：npm run benchmark:ui 退出码 0，临时目录及进程已清理，corrected 为实际 JSON。保留 Node／Electron／CPU／OS／视口、测量时间、git HEAD、dirty 标记及脚本 SHA256，不把未提交脚本误称为该旧 HEAD 内已有实现。
-- 本次应用就绪 1,913.93 ms；firstLinkQueryMs 2,242.52 ms（不等于独立冷建）；刷新 165.07 ms。文件树 12,360 元素，筛选 124.37 ms，清空 256.15 ms。
-- 输入 p50：预览 85.64 ms，源码 50.56 ms；逻辑字符移动 p50：预览 83.49 ms，源码 35.15 ms。单机合成负载且包括 IPC／自动化／双帧等待，只作为下一轮 profiler 的候选证据，不能据此确定因果或跨机器性能门槛。先检查预览装饰全量扫描及折叠树 DOM 挂载，再用相同脚本评估优化；冷索引单独用 benchmark:index。
+- 本次应用就绪 1,880.21 ms；firstLinkQueryMs 2,212.09 ms（不等于独立冷建）；刷新 170.06 ms。文件树 12,360 元素，筛选 123.74 ms，清空 223.77 ms。
+- 输入 p50：预览 83.78 ms，源码 52.05 ms；逻辑字符移动 p50：预览 84.05 ms，源码 50 ms。单机合成负载且包括 IPC／自动化／双帧等待，只作为下一轮 profiler 的候选证据，不能据此确定因果或跨机器性能门槛。先检查预览装饰全量扫描及折叠树 DOM 挂载，再用相同脚本评估优化；冷索引单独用 benchmark:index。
 - format:check、typecheck、npm test（14 文件 107 项）、build 在本 worktree 通过。最终修正后仍需复核格式及独立审核、Windows / Ubuntu 全量 CI；CI 的既有桌面检查不等于执行 benchmark:ui，Windows 新基准尚未实跑。
 
 ## 下一步
 
 将最终修正提交／推送到现有 PR #3，重新审核精确 HEAD；两平台必需 CI 成功且 main 最新后匹配 SHA squash 合并。没有产品源码、依赖或版本变化，回退无数据迁移。总进度由协调者在收尾文档 PR 同步。
+
+复审补充：try 内规范化临时目录，finally 保留原 mkdtemp 路径清理。新基线通过符号链接 TMPDIR 的真实默认规模回归，退出码 0，实际脚本摘要与 corrected.provenance 一致；临时工作区已清理。没有把旧报告的 SHA 冒用到修正脚本。

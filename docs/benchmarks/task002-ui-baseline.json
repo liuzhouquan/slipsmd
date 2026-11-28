@@ -1,10 +1,10 @@
 {
   "corrected": {
     "provenance": {
-      "gitHead": "2ea6ac957f0a639eec29bc5e427de1ef02ed8c09",
+      "gitHead": "1e2588e1064f2647f7d7d71caabc70442132fff8",
       "dirty": true,
-      "scriptSha256": "7ad1f96eb06e45c66e92f7f9281096fb6c0dc3caa81f630849307c726294f182",
-      "measuredAt": "2026-11-28T12:47:22.212Z"
+      "scriptSha256": "7a443f402f3b7cd2472e59e9174282054d0e7c647238add80fc9a0986d5fb794",
+      "measuredAt": "2026-11-28T12:51:45.023Z"
     },
     "environment": {
       "arch": "x64",
@@ -67,60 +67,60 @@
       "longDocumentBytes": 82786
     },
     "initialScan": {
-      "appReadyMs": 1913.93,
-      "firstLinkQueryMs": 2242.52,
+      "appReadyMs": 1880.21,
+      "firstLinkQueryMs": 2212.09,
       "homeBacklinks": 2189,
-      "refreshWorkspaceMs": 165.07
+      "refreshWorkspaceMs": 170.06
     },
     "fileTree": {
       "totalElements": 12360,
       "detailsCount": 40,
       "fileRowsCount": 2000,
-      "filterApplyMs": 124.37,
+      "filterApplyMs": 123.74,
       "filteredRowsCount": 11,
-      "filterClearMs": 256.15,
-      "folderToggleMs": 150.7
+      "filterClearMs": 223.77,
+      "folderToggleMs": 148.71
     },
     "longDocument": {
-      "openMs": 2466.14,
-      "switchToSourceMs": 216.86,
-      "switchToPreviewMs": 284.55,
+      "openMs": 1867.73,
+      "switchToSourceMs": 183.51,
+      "switchToPreviewMs": 283.55,
       "livePreview": {
         "mode": "live-preview",
         "typing": {
           "count": 20,
-          "minMs": 76.53,
-          "p50Ms": 85.64,
-          "p95Ms": 116.44,
-          "maxMs": 139.65,
-          "meanMs": 94.13
+          "minMs": 65.58,
+          "p50Ms": 83.78,
+          "p95Ms": 100.37,
+          "maxMs": 117.28,
+          "meanMs": 86.63
         },
         "cursorMove": {
           "count": 15,
-          "minMs": 81.28,
-          "p50Ms": 83.49,
-          "p95Ms": 122.49,
-          "maxMs": 122.49,
-          "meanMs": 91.05
+          "minMs": 66.56,
+          "p50Ms": 84.05,
+          "p95Ms": 102.66,
+          "maxMs": 102.66,
+          "meanMs": 88.93
         }
       },
       "source": {
         "mode": "source",
         "typing": {
           "count": 20,
-          "minMs": 33.37,
-          "p50Ms": 50.56,
-          "p95Ms": 84.84,
-          "maxMs": 129.26,
-          "meanMs": 59.86
+          "minMs": 33.57,
+          "p50Ms": 52.05,
+          "p95Ms": 93.82,
+          "maxMs": 108.71,
+          "meanMs": 62.16
         },
         "cursorMove": {
           "count": 15,
-          "minMs": 32.49,
-          "p50Ms": 35.15,
-          "p95Ms": 98.96,
-          "maxMs": 98.96,
-          "meanMs": 48.89
+          "minMs": 32.37,
+          "p50Ms": 50,
+          "p95Ms": 71.48,
+          "maxMs": 71.48,
+          "meanMs": 50.09
         }
       }
     },

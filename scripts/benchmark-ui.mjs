@@ -74,8 +74,9 @@ let application
 const errors = []
 
 try {
-  const work = path.join(temp, 'Workspace')
-  const profile = path.join(temp, 'profile')
+  const canonicalTemp = await fs.realpath(temp)
+  const work = path.join(canonicalTemp, 'Workspace')
+  const profile = path.join(canonicalTemp, 'profile')
   await fs.mkdir(work)
   await fs.mkdir(profile)
 
