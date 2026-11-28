@@ -26,22 +26,27 @@
 
 ## 当前协作任务
 
-| ID       | 目标                                         | 负责人／分支                                   | 交付状态与入口                                                                                                                                                                                                                                              |
-| -------- | -------------------------------------------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| TASK-001 | 建立 SDD、worktree、独立审核和主线集成流程   | coordinator；docs/task-001-collaboration       | [Issue #1](https://github.com/liuzhouquan/slipsmd/issues/1) 已认领；[PR #2](https://github.com/liuzhouquan/slipsmd/pull/2)，实际状态见 PR，合并后生效。[spec](tasks/TASK-001/spec.md) · [plan](tasks/TASK-001/plan.md) · [交接](tasks/TASK-001/progress.md) |
-| TASK-003 | 移动后的链接修复设计与只读预览；回写另立任务 | coordinator；feat/task-003-link-repair-preview | [Issue #4](https://github.com/liuzhouquan/slipsmd/issues/4)，交付状态以关联 PR 为准。[spec](tasks/TASK-003/spec.md) · [plan](tasks/TASK-003/plan.md) · [进度](tasks/TASK-003/progress.md)                                                                   |
+以下是已核对远端 PR 的进度；完成状态以 PR 的实际合并和检查为准。审核 SHA 与完整报告保留在 PR，任务文档中的合并前 Review 快照不会覆盖它们。
 
-PR 分支中的目标状态不代表 main 已交付；接手时读取实际 PR 的 head、检查与合并状态。新增任务先由协调者指定唯一 ID 和负责人，通过规划 PR 或任务 Issue / Draft PR 公布认领，再并行工作。
+| ID | 目标 | 当前状态与入口 |
+| --- | --- | --- |
+| TASK-001 | SDD、worktree、独立审核与主线集成流程 | Done：[PR #2](https://github.com/liuzhouquan/slipsmd/pull/2) 已合并。[spec](tasks/TASK-001/spec.md) · [plan](tasks/TASK-001/plan.md) · [交接](tasks/TASK-001/progress.md) |
+| TASK-002 | 长文／大库界面测量 | Done：[PR #3](https://github.com/liuzhouquan/slipsmd/pull/3) 已合并，最终审核 HEAD 6b775ee；[CI 46146810542](https://github.com/liuzhouquan/slipsmd/actions/runs/46146810542) 两平台通过。[spec](tasks/TASK-002/spec.md) · [plan](tasks/TASK-002/plan.md) · [进度](tasks/TASK-002/progress.md) · [原始报告与局限](benchmarks/task002-ui-baseline.json) |
+| TASK-003 | 移动链接修复设计与只读预览 | Done：[PR #5](https://github.com/liuzhouquan/slipsmd/pull/5) 已合并，最终审核 HEAD c0be3db；[CI 46139199281](https://github.com/liuzhouquan/slipsmd/actions/runs/46139199281) 两平台通过。[spec](tasks/TASK-003/spec.md) · [plan](tasks/TASK-003/plan.md) · [进度](tasks/TASK-003/progress.md) |
+| TASK-004 | 文件夹重命名／移动 | Review：[PR #6](https://github.com/liuzhouquan/slipsmd/pull/6) 由 coordinator 接手修正与串行集成，涉及目录不覆盖、会话与窗口同步。spec / plan 见该 PR 分支；未合并前不表示 main 已支持。 |
+| TASK-005 | Windows 真实环境人工验收 | Blocked：[Issue #9](https://github.com/liuzhouquan/slipsmd/issues/9) 保持开放。[PR #7](https://github.com/liuzhouquan/slipsmd/pull/7) 仅交付文档准备，合并不代表实测完成。[spec](tasks/TASK-005/spec.md) · [plan](tasks/TASK-005/plan.md) · [进度](tasks/TASK-005/progress.md) · [19 项清单](tasks/TASK-005/checklist.md) |
 
-## 近期候选路线
+TASK-002 的界面基准是 Linux 隔离 Xvfb 合成场景，Windows 新基准尚未实跑；firstLinkQueryMs 不是独立冷建时长。TASK-003 不执行真实移动／链接回写／备份／撤回，写入流程仍需单独规格和实现。
 
-| ID       | 目标与完成边界                                                           | 状态                           | 并行与依赖                                             |
-| -------- | ------------------------------------------------------------------------ | ------------------------------ | ------------------------------------------------------ |
-| TASK-002 | 长文／大库界面测量：建立输入、文件树、首次扫描的可重复场景，再决定优化点 | Proposed，未认领               | 可先做独立基准；改编辑器／主入口前协调文件范围         |
-| TASK-004 | 文件夹重命名／移动设计与实现，沿用统一文件服务和不覆盖保护               | Proposed，未认领               | 与 TASK-003 协调文件服务接口；共享主入口的改动串行集成 |
-| TASK-005 | Windows IME、真实 PicGo、安装向导与第三方同步环境的人工验收记录          | Proposed，需可用环境与人工操作 | 可与代码任务并行；模拟结果不能充当真实体验             |
+## 后续路线与已知待办
 
-后续 tabs、多列堆叠、图谱、跨库双链、Telegram 与远程 Web 仍是次级／未来范围；不因并行开发就自动提前实施。各阶段意图与验收见 [roadmap.md](roadmap.md)。
+- 先完成 TASK-004 的独立复审与最终两平台 CI，再按已审 SHA 串行合并。
+- TASK-005 由具备真实 Windows 环境的维护者／测试者逐项回填，结果另走 PR；模拟 IME／PicGo、Linux 和自动化 CI 不能替代实测。
+- 阅读位置在关闭关联面板变宽后偶发偏差，由 [Issue #8](https://github.com/liuzhouquan/slipsmd/issues/8) 跟踪。最新检查通过不等于根因已修复。
+- 真实链接回写需要沿 TASK-003 的计划绑定、统一文件服务、冲突、备份和撤回契约继续设计，不能直接批量改用户笔记。
+- tabs、多列堆叠、图谱、跨库双链、Telegram 与远程 Web 仍是次级／未来范围。各阶段意图与历史见 [roadmap.md](roadmap.md)。
+
+新任务先由协调者指定唯一 ID、负责人和分支，通过任务 Issue／Draft PR 公布认领；接手时 fetch 并检查 PR 当前 HEAD 与未提交内容，不能沿用过去的“未认领”状态。
 
 ## 每次接手核对
 
