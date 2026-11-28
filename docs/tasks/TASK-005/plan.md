@@ -1,6 +1,11 @@
 # TASK-005：实施计划
 
-基线：origin/main @ `d25644d`。分支／worktree：`docs/task-005-manual-uat` / `/home/lzq/projects/slipsmd@task-005`。
+原始基线：origin/main @ `d25644d`；文档集成基线以 PR #7 当前 main 为准。分支／worktree：`docs/task-005-manual-uat` / `/home/lzq/projects/slipsmd@task-005`。
+
+## 两阶段交付
+
+1. 文档准备：本 PR #7 仅交付 spec / plan / checklist 与交接，按 spec 的 D-1..D-3 验收后可合并。协调者在本 PR 同步 docs/progress.md 的实际 PR 状态、在 docs/validation.md 添加人工清单入口。
+2. 真实环境执行：Issue #9 保持开放与 Blocked，按下列步骤 2–4 完成真实 Windows 验收，后续结果 PR 通过后才关闭。文档已合并不代表 AC-1..AC-4 已完成。
 
 ## 实施步骤
 
@@ -13,7 +18,7 @@
 
 ## 并行边界
 
-- **负责文件**：`docs/tasks/TASK-005/*`（以及验收完成并合入后由协调者同步更新 `docs/validation.md` 和 `docs/progress.md`）。
+- **负责文件**：`docs/tasks/TASK-005/*`（本轮协调者另更新 `docs/validation.md` 和 `docs/progress.md` 的入口与真实状态；无实测结论回填）。
 - **禁止改动**：不修改 `src/` 产品源码、测试代码或 CI 配置；不与 `TASK-002`、`TASK-003`、`TASK-004` 争抢源码文件。
 
 ## 验证与交付

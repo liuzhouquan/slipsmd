@@ -87,7 +87,18 @@ CI 同为 Node 24.22.3、1,000 篇合成笔记，每个场景测一次。原始�
 
 `.github/workflows/ci.yml` 配置 Windows 和 Ubuntu 的依赖安装、测试、构建、真实 Electron 检查与打包。是否通过，以对应提交的 Actions 记录为准。构建产物为 Windows NSIS 安装包、zip 与 Linux tar.gz。
 
+## TASK-002 / TASK-003 开发工具验证
+
+TASK-002 在 [PR #3](https://github.com/liuzhouquan/slipsmd/pull/3) 交付独立界面基准；[实际报告](benchmarks/task002-ui-baseline.json) 保留新 corrected 与注明局限的 legacy。Linux 隔离 Xvfb 默认大库运行及 symlink TMPDIR 回归通过；首次显式链接查询可能共享预热，不称为独立冷建。Windows 新基准未实跑，现有 CI 不执行 benchmark:ui。该 HEAD 的 [CI 46146810542](https://github.com/liuzhouquan/slipsmd/actions/runs/46146810542) 两平台单元测试、构建、源码与打包后桌面流程成功。
+
+TASK-003 在 [PR #5](https://github.com/liuzhouquan/slipsmd/pull/5) 交付[只读链接修复预览](link-repair-preview.md)，107 项测试、两轴独立审核与 [CI 46139199281](https://github.com/liuzhouquan/slipsmd/actions/runs/46139199281) 两平台通过。不执行真实文件移动、链接回写或撤回。两项均未发布新的产品版本。
+
+既有阅读位置流程多次出现 paragraph 018/017 偏差，另见 [Issue #8](https://github.com/liuzhouquan/slipsmd/issues/8)；尚未确诊根因，没有修改断言或添加盲目重试来冒充修复。
+
 ## 仍需人工验证
+
+Windows 实测按 [TASK-005 的 19 项清单](tasks/TASK-005/checklist.md) 执行，环境、目标产物摘要及实测现象随结果 PR 回填。[Issue #9](https://github.com/liuzhouquan/slipsmd/issues/9) 保持 Blocked；文档 PR #7 合并仅表示准备完成，所有 19 项仍未验证。
+
 
 - Windows 微软拼音／其他中文输入法的 composition、候选选择、跨行修改与撤销。
 - 真实 PicGo、实际图床、网络代理和失败重试。

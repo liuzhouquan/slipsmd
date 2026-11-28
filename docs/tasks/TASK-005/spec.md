@@ -1,6 +1,6 @@
 # TASK-005：Windows IME、真实 PicGo、安装向导与第三方同步环境人工验收
 
-状态：Blocked（待真实 Windows 环境与人工操作）。负责人：agent（文档整理）／维护者（Windows 人工实测）。Issue / PR：待创建。
+状态：Blocked（待真实 Windows 环境与人工操作）。负责人：agent（文档整理）／维护者（Windows 人工实测）。[人工验收 Issue #9](https://github.com/liuzhouquan/slipsmd/issues/9)；[文档 PR #7](https://github.com/liuzhouquan/slipsmd/pull/7)。
 
 ## 场景与范围
 
@@ -15,7 +15,13 @@
   - 严禁使用 Linux 模拟环境、Playwright 自动键入或本地模拟 PicGo 服务替代人工实测结果。
   - macOS 验收不纳入本轮 Windows 优先验收阻塞项，可在清单中单独保留 `未验证` 标注。
 
-## 验收条件
+## 文档交付与任务完成分别验收
+
+PR #7 本轮只合并文档准备，不以真实环境验收完成为前提。文档交付条件是：D-1 清单、源码／配置与相对链接一致；D-2 所有未执行项明确为未验证，Issue #9 保留阻塞、负责人及下一步；D-3 精确 HEAD 的独立审核与 Windows / Ubuntu 必需 CI 通过。合并文档后 TASK-005 仍 Blocked；不得用 PR 关闭 Issue #9。
+
+下列 AC-1..AC-4 是后续真实人工验收的完成门槛，仍全部待执行。测试者回填后另开结果 PR，经审核和 CI 通过才能标为 Done。
+
+## 人工验收条件
 
 | ID | 可观察的结果 | 失败／边界条件 |
 | --- | --- | --- |
