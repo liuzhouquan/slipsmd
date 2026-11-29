@@ -44,3 +44,5 @@ Windows 52d2c3 CI 在 readonly handoff 断言超时后持续停在退出流程�
 进一步消除测试歧义：旧 fs.mkdir(recovery) 门控不能识别原路径 stage 与新视图 stage。现按主进程 IPC 的原始新路径 candidate 精确门控，保留所有 readonly／立即保存／失败重试断言；缺失 gate 时输出移动对话框错误及目标存在情况。restore 的 CDP 调用加短时限，确保即使调试通道不响应也继续执行有界进程关闭；新增真实子进程验证该路径不会卡住。
 
 原门控也可能在移动失败后由旧请求触发，不能证明 handoff 已开始。测试改为将旧路径 stage 在 grant 前挂起，待移动成功且明确新路径 handoff 到达后，再释放旧请求并断言其拒绝；这样不让本用例的旧路径解析句柄争用 Windows 重命名，且直接验证旧请求失败、新编辑保留。窗口聚焦仅是测试前置条件，不将其当作已确诊根因；Windows 真实结果仍待新 CI。
+
+门控实现曾将主进程错误 envelope 当作 Promise 拒绝（64cb391），该提交的桌面用例不能作为通过证据。现按实际 `{ok:false,error}` 协议确认旧请求 ENOENT，并在新路径 gate 后显式校验旧目录消失与新文件存在。精确 IPC 双门控源码回归已通过（/tmp/slipsmd-pr6-round4-precise-gates.log）；新增资源测试使本地结果为 139 通过、3 项 Windows-only 跳过，总计 142 项。产品源码保持 52d2c3 已审内容不变，最终测试修正仍需新 HEAD 复审与两平台 CI。

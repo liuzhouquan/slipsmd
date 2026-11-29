@@ -85,6 +85,7 @@ try {
         const stage = handlers.get(channel)
         if (typeof stage !== 'function') throw new Error('Stage handler missing')
         const race = {
+          expectedOldPath,
           expectedPath,
           moveEntered: false,
           stageEntered: false,
@@ -111,9 +112,13 @@ try {
             race.oldStageEntered = true
             await oldStageGate
             try {
-              return await stage(event, candidate, ...args)
+              const result = await stage(event, candidate, ...args)
+              race.oldStageRejected = result?.ok === false
+              race.oldStageError = result?.error
+              return result
             } catch (error) {
               race.oldStageRejected = true
+              race.oldStageError = error.message
               throw error
             }
           }
@@ -170,6 +175,16 @@ try {
       )
       throw error
     }
+  }
+  async function expectMovedBeforeHandoff() {
+    const { expectedOldPath, expectedPath } = await application.evaluate(
+      () => globalThis.__folderRace,
+    )
+    await assert.rejects(fs.stat(path.dirname(path.dirname(expectedOldPath))), { code: 'ENOENT' })
+    assert.ok(
+      (await fs.stat(expectedPath)).isFile(),
+      'The move must succeed before the new-path handoff',
+    )
   }
   async function typeLate(page, text) {
     await page.bringToFront()
@@ -302,8 +317,14 @@ try {
   await fourthWindow.evaluate((win) => win.destroy())
   await application.evaluate(() => globalThis.__folderRace.releaseMove())
   await waitForGate('stageEntered')
+  await expectMovedBeforeHandoff()
   await application.evaluate(() => globalThis.__folderRace.releaseOldStage())
   await waitForGate('oldStageRejected')
+  assert.match(
+    await application.evaluate(() => globalThis.__folderRace.oldStageError),
+    /ENOENT/,
+    'The old request must fail at the retired path',
+  )
   // Destroying a different Windows window can change foreground/occlusion state.
   await third.bringToFront()
   try {
@@ -411,8 +432,14 @@ try {
   await waitForGate('oldStageEntered')
   await application.evaluate(() => globalThis.__folderRace.releaseMove())
   await waitForGate('stageEntered')
+  await expectMovedBeforeHandoff()
   await application.evaluate(() => globalThis.__folderRace.releaseOldStage())
   await waitForGate('oldStageRejected')
+  assert.match(
+    await application.evaluate(() => globalThis.__folderRace.oldStageError),
+    /ENOENT/,
+    'The old request must fail at the retired path',
+  )
   await application.evaluate(() => globalThis.__folderRace.releaseStage())
   await secondMove
   await third.locator('.primary-document .error-banner').waitFor({ state: 'visible' })
