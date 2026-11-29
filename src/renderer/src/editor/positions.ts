@@ -1,4 +1,5 @@
 import type { EditorView } from '@codemirror/view'
+import { replaceFolderPrefix } from '../../../shared/folder-paths'
 
 export interface ReadingPosition {
   anchor: number
@@ -28,6 +29,17 @@ export class ReadingPositions {
     const position = this.entries.get(previous)
     this.entries.delete(previous)
     if (position) this.set(target, position)
+  }
+  moveFolder(previous: string, target: string) {
+    const moved: [string, ReadingPosition][] = []
+    for (const [file, position] of this.entries) {
+      const next = replaceFolderPrefix(file, previous, target)
+      if (next !== null) {
+        this.entries.delete(file)
+        moved.push([next, position])
+      }
+    }
+    for (const [file, position] of moved) this.set(file, position)
   }
 }
 

@@ -33,7 +33,7 @@
 | TASK-001 | SDD、worktree、独立审核与主线集成流程 | Done：[PR #2](https://github.com/liuzhouquan/slipsmd/pull/2) 已合并。[spec](tasks/TASK-001/spec.md) · [plan](tasks/TASK-001/plan.md) · [交接](tasks/TASK-001/progress.md) |
 | TASK-002 | 长文／大库界面测量 | Done：[PR #3](https://github.com/liuzhouquan/slipsmd/pull/3) 已合并，最终审核 HEAD 6b775ee；[CI 46146810542](https://github.com/liuzhouquan/slipsmd/actions/runs/46146810542) 两平台通过。[spec](tasks/TASK-002/spec.md) · [plan](tasks/TASK-002/plan.md) · [进度](tasks/TASK-002/progress.md) · [原始报告与局限](benchmarks/task002-ui-baseline.json) |
 | TASK-003 | 移动链接修复设计与只读预览 | Done：[PR #5](https://github.com/liuzhouquan/slipsmd/pull/5) 已合并，最终审核 HEAD c0be3db；[CI 46139199281](https://github.com/liuzhouquan/slipsmd/actions/runs/46139199281) 两平台通过。[spec](tasks/TASK-003/spec.md) · [plan](tasks/TASK-003/plan.md) · [进度](tasks/TASK-003/progress.md) |
-| TASK-004 | 文件夹重命名／移动 | Review：[PR #6](https://github.com/liuzhouquan/slipsmd/pull/6) 由 coordinator 接手修正与串行集成，涉及目录不覆盖、会话与窗口同步。spec / plan 见该 PR 分支；未合并前不表示 main 已支持。 |
+| TASK-004 | 文件夹重命名／移动 | [PR #6](https://github.com/liuzhouquan/slipsmd/pull/6)，状态以该 PR 的实际合并与检查为准；实现包含目录不覆盖、会话与多窗口同步。[spec](tasks/TASK-004/spec.md) · [plan](tasks/TASK-004/plan.md) · [进度](tasks/TASK-004/progress.md) |
 | TASK-005 | Windows 真实环境人工验收 | Blocked：[Issue #9](https://github.com/liuzhouquan/slipsmd/issues/9) 保持开放。[PR #7](https://github.com/liuzhouquan/slipsmd/pull/7) 仅交付文档准备，合并不代表实测完成。[spec](tasks/TASK-005/spec.md) · [plan](tasks/TASK-005/plan.md) · [进度](tasks/TASK-005/progress.md) · [19 项清单](tasks/TASK-005/checklist.md) |
 
 TASK-002 的界面基准是 Linux 隔离 Xvfb 合成场景，Windows 新基准尚未实跑；firstLinkQueryMs 不是独立冷建时长。TASK-003 不执行真实移动／链接回写／备份／撤回，写入流程仍需单独规格和实现。

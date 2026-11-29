@@ -13,6 +13,7 @@ import type {
   NoteLocation,
 } from '../../shared/types'
 import { fragmentOf } from '../../shared/anchors'
+import { replaceFolderPrefix } from '../../shared/folder-paths'
 import EditorPane from './components/EditorPane.vue'
 import FileTree from './components/FileTree.vue'
 import Icon from './components/Icon.vue'
@@ -44,6 +45,7 @@ const busy = ref(false)
 const relocating = ref(false)
 const moveDialog = ref<HTMLDialogElement>()
 const moveInput = ref<HTMLInputElement>()
+const moveKind = ref<'file' | 'folder'>('file')
 const moveSource = ref('')
 const moveDestination = ref('')
 const moveError = ref('')
@@ -66,6 +68,7 @@ const history = ref<NoteLocation[]>([])
 const historyIndex = ref(-1)
 let pendingNavigation: NoteLocation | undefined
 const dirtyPaths = new Set<string>()
+const relocationStages = new Map<string, Promise<void>>()
 let unsubscribe: () => void
 let systemTheme = window.matchMedia('(prefers-color-scheme: dark)')
 function applyTheme() {
@@ -125,6 +128,7 @@ async function run(task: () => Promise<unknown>) {
 }
 async function showMove(file: string) {
   if (busy.value || moveDialog.value?.open || createDialog.value?.open) return
+  moveKind.value = 'file'
   moveSource.value = file
   moveDestination.value = moveInWorkspace.value ? relative(file) : file.split(/[\\/]/).pop()!
   moveError.value = ''
@@ -137,13 +141,74 @@ async function showMove(file: string) {
     value.lastIndexOf('.'),
   )
 }
+async function showMoveFolder(folder: string) {
+  if (busy.value || moveDialog.value?.open || createDialog.value?.open || !workspace.value) return
+  moveKind.value = 'folder'
+  moveSource.value = folder
+  moveDestination.value = relative(folder)
+  moveError.value = ''
+  moveDialog.value!.showModal()
+  await nextTick()
+  moveInput.value!.focus()
+  const value = moveDestination.value
+  moveInput.value!.setSelectionRange(
+    Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\')) + 1,
+    value.length,
+  )
+}
+function applyFolderMove(previous: string, nextPath: string) {
+  if (previous === nextPath) return
+  const mapped = (file: string) => replaceFolderPrefix(file, previous, nextPath) ?? file
+  mainPositions.moveFolder(previous, nextPath)
+  rightPositions.moveFolder(previous, nextPath)
+  history.value = history.value.map((visit) => ({ ...visit, path: mapped(visit.path) }))
+  if (pendingNavigation)
+    pendingNavigation = { ...pendingNavigation, path: mapped(pendingNavigation.path) }
+  if (creationFolder.value) creationFolder.value = mapped(creationFolder.value)
+  const mapNodes = (nodes: FileNode[]): FileNode[] =>
+    nodes.map((node) => ({
+      ...node,
+      path: mapped(node.path),
+      ...(node.children ? { children: mapNodes(node.children) } : {}),
+    }))
+  if (workspace.value) {
+    const root = mapped(workspace.value.root)
+    workspace.value = {
+      ...workspace.value,
+      root,
+      name: basename(root),
+      tree: mapNodes(workspace.value.tree),
+    }
+  }
+}
 function applyMove(previous: string, doc: DocumentSnapshot) {
   if (previous === doc.path) return
+  const pane =
+    mainDoc.value?.path === previous
+      ? mainPane.value
+      : rightDoc.value?.path === previous
+        ? rightPane.value
+        : undefined
+  if (!doc.readOnly && pane?.dirty) {
+    // Another window may have typed after the store's clean-session check. Carry that
+    // text into the remounted pane and make every save wait for staging at the new path.
+    doc = { ...doc, text: pane.getText(), dirty: true }
+    const handoff = api.stageDocument(doc.path, doc.text, doc.revision)
+    relocationStages.set(doc.path, handoff)
+    const clear = () => {
+      if (relocationStages.get(doc.path) === handoff) relocationStages.delete(doc.path)
+    }
+    void handoff.then(clear, (e) => {
+      clear()
+      notify('位置已更新，但编辑暂未保存：' + (e as Error).message, true)
+    })
+  }
   if (mainDoc.value?.path === previous) mainPane.value?.rememberPosition()
   if (rightDoc.value?.path === previous) rightPane.value?.rememberPosition()
   mainPositions.move(previous, doc.path)
   rightPositions.move(previous, doc.path)
   dirtyPaths.delete(previous)
+  if (doc.dirty) dirtyPaths.add(doc.path)
   if (mainDoc.value?.path === previous) {
     creationFolder.value = null
     mainDoc.value = doc
@@ -163,24 +228,42 @@ async function moveDocument() {
   moveError.value = ''
   await nextTick()
   let movedPath: string | undefined
+  let movedFolderPath: string | undefined
   try {
     if (!(await flushAll())) {
       moveError.value = '正文尚未保存。请取消并处理保存错误或等待图片处理完成。'
       return
     }
     const previous = moveSource.value
-    const result = await api.moveDocument(previous, moveDestination.value.trim())
-    movedPath = result.document.path
-    applyMove(previous, result.document)
-    moveDialog.value!.close()
-    notify(
-      result.warning ??
-        (result.document.path === previous
-          ? '文件位置未改变。'
-          : '已移至 ' + relative(result.document.path) + '。请检查原有链接与相对图片路径。'),
-      !!result.warning,
-    )
-    await refresh()
+    if (moveKind.value === 'folder') {
+      const result = await api.moveFolder(previous, moveDestination.value.trim())
+      movedFolderPath = result.path
+      applyFolderMove(previous, result.path)
+      moveDialog.value!.close()
+      notify(
+        result.warning ??
+          (result.path === previous
+            ? '文件夹位置未改变。'
+            : '已移至 ' + relative(result.path) + '。请检查原有链接与相对图片路径。'),
+        !!result.warning,
+      )
+      await refresh()
+      await nextTick()
+      fileTree.value?.reveal(result.path)
+    } else {
+      const result = await api.moveDocument(previous, moveDestination.value.trim())
+      movedPath = result.document.path
+      applyMove(previous, result.document)
+      moveDialog.value!.close()
+      notify(
+        result.warning ??
+          (result.document.path === previous
+            ? '文件位置未改变。'
+            : '已移至 ' + relative(result.document.path) + '。请检查原有链接与相对图片路径。'),
+        !!result.warning,
+      )
+      await refresh()
+    }
   } catch (e) {
     moveError.value = (e as Error).message
   } finally {
@@ -190,6 +273,7 @@ async function moveDocument() {
     if (moveDialog.value?.open && moveError.value) moveInput.value?.focus()
     else if (movedPath && mainDoc.value?.path === movedPath) mainPane.value?.focus()
     else if (movedPath && rightDoc.value?.path === movedPath) rightPane.value?.focus()
+    else if (movedFolderPath) fileTree.value?.reveal(movedFolderPath, true)
   }
 }
 async function flushAll() {
@@ -544,7 +628,9 @@ async function command(name: string) {
   if (name === 'chat') await toggleChat()
 }
 function event(e: AppEvent) {
+  if (e.type === 'warning') notify(e.message, true)
   if (e.type === 'relocated') applyMove(e.previous, e.document)
+  if (e.type === 'folderRelocated') applyFolderMove(e.previous, e.path)
   if (e.type === 'settings') settings.value = e.settings
   if (e.type === 'navigate') {
     pendingNavigation = { path: e.path, anchor: e.anchor }
@@ -720,6 +806,7 @@ onBeforeUnmount(() => {
           :query="query"
           @open="openDocument"
           @directory="creationFolder = $event"
+          @relocate-directory="showMoveFolder"
         />
         <div v-else class="sidebar-empty">
           打开存放 Markdown 的文件夹，<br />在这里浏览和连接你的笔记。
@@ -830,6 +917,7 @@ onBeforeUnmount(() => {
               ref="mainPane"
               :document="mainDoc"
               :positions="mainPositions"
+              :handoff="relocationStages.get(mainDoc.path)"
               :actions-disabled="busy"
               :blocked="relocating || (creating && createKind === 'file')"
               :files="allFiles"
@@ -907,6 +995,7 @@ onBeforeUnmount(() => {
               ref="rightPane"
               :document="rightDoc"
               :positions="rightPositions"
+              :handoff="relocationStages.get(rightDoc.path)"
               :actions-disabled="busy"
               :blocked="relocating || (creating && createKind === 'file')"
               :files="allFiles"
@@ -1021,10 +1110,12 @@ onBeforeUnmount(() => {
       @close="drainNavigation"
     >
       <form @submit.prevent="moveDocument">
-        <h2 id="move-title">重命名或移动笔记</h2>
+        <h2 id="move-title">
+          {{ moveKind === 'folder' ? '重命名或移动文件夹' : '重命名或移动笔记' }}
+        </h2>
         <p class="muted move-source">{{ moveSource }}</p>
         <label for="move-destination">{{
-          moveInWorkspace ? '新路径（相对工作区）' : '新文件名'
+          moveKind === 'folder' || moveInWorkspace ? '新路径（相对工作区）' : '新文件名'
         }}</label>
         <input
           id="move-destination"
@@ -1037,11 +1128,17 @@ onBeforeUnmount(() => {
           spellcheck="false"
         />
         <p id="move-help" class="muted">
-          {{
-            moveInWorkspace
-              ? '可填 文件夹/笔记.md，目标文件夹需已存在。'
-              : '单文件模式只支持同目录重命名。'
-          }}自动补上 .md，已有文件不会被覆盖。原有链接与相对图片路径不会自动修改。
+          <template v-if="moveKind === 'folder'">
+            可填
+            文件夹/新名称，目标上级文件夹需已存在。已有文件或文件夹不会被覆盖。原有链接与相对图片路径不会自动修改。
+          </template>
+          <template v-else>
+            {{
+              moveInWorkspace
+                ? '可填 文件夹/笔记.md，目标文件夹需已存在。'
+                : '单文件模式只支持同目录重命名。'
+            }}自动补上 .md，已有文件不会被覆盖。原有链接与相对图片路径不会自动修改。
+          </template>
         </p>
         <p id="move-error" class="move-error" role="alert">{{ moveError }}</p>
         <div class="dialog-actions">

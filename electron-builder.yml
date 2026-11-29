@@ -12,6 +12,9 @@ files:
   - THIRD_PARTY_NOTICES.md
 asar: true
 win:
+  extraResources:
+    - from: out/native/move-folder.ps1
+      to: native/move-folder.ps1
   icon: build/icon.ico
   target:
     - nsis
@@ -20,6 +23,9 @@ nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
 linux:
+  extraResources:
+    - from: out/native/rename-folder
+      to: native/rename-folder
   icon: build/icon.png
   target: tar.gz
   category: Office
