@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import os from 'node:os'
 import assert from 'node:assert/strict'
-import { closeDesktopFixture } from './desktop-fixture.mjs'
+import { closeDesktopFixture, restoreDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
@@ -75,20 +75,28 @@ try {
     return app
   }
 
-  async function holdMoveAndLateStage(failStage = false) {
+  async function holdMoveAndLateStage(expectedOldPath, expectedPath, failStage = false) {
     await application.evaluate(
-      async (_, { recovery, failStage }) => {
+      async ({ ipcMain }, { recovery, expectedOldPath, expectedPath, failStage }) => {
         const fs = process.getBuiltinModule('node:fs/promises')
         const readdir = fs.readdir
-        const mkdir = fs.mkdir
+        const handlers = ipcMain._invokeHandlers
+        const channel = 'slipsmd:stageDocument'
+        const stage = handlers.get(channel)
+        if (typeof stage !== 'function') throw new Error('Stage handler missing')
         const race = {
+          expectedPath,
           moveEntered: false,
           stageEntered: false,
+          oldStageEntered: false,
+          oldStageRejected: false,
           releaseMove: undefined,
           releaseStage: undefined,
+          releaseOldStage: undefined,
         }
         const moveGate = new Promise((resolve) => (race.releaseMove = resolve))
         const stageGate = new Promise((resolve) => (race.releaseStage = resolve))
+        const oldStageGate = new Promise((resolve) => (race.releaseOldStage = resolve))
         fs.readdir = async (candidate, ...args) => {
           if (candidate === recovery && !race.moveEntered) {
             race.moveEntered = true
@@ -96,8 +104,22 @@ try {
           }
           return readdir(candidate, ...args)
         }
-        fs.mkdir = async (candidate, ...args) => {
-          if (candidate === recovery) {
+        handlers.set(channel, async (event, candidate, ...args) => {
+          if (candidate === expectedOldPath) {
+            // Deliberately deliver the old request after the move, before granting
+            // its path. It must not hold a Windows path handle across the rename.
+            race.oldStageEntered = true
+            await oldStageGate
+            try {
+              return await stage(event, candidate, ...args)
+            } catch (error) {
+              race.oldStageRejected = true
+              throw error
+            }
+          }
+          // The original IPC path identifies the new-pane handoff, even when
+          // Windows realpath resolves an older request to the moved destination.
+          if (candidate === expectedPath) {
             race.stageEntered = true
             await stageGate
             if (failStage)
@@ -105,27 +127,49 @@ try {
                 code: 'EACCES',
               })
           }
-          return mkdir(candidate, ...args)
-        }
+          return stage(event, candidate, ...args)
+        })
         race.restore = () => {
           race.releaseMove()
           race.releaseStage()
+          race.releaseOldStage()
           fs.readdir = readdir
-          fs.mkdir = mkdir
+          handlers.set(channel, stage)
         }
         globalThis.__folderRace = race
       },
-      { recovery: path.join(temp, 'profile', 'drafts'), failStage },
+      { recovery: path.join(temp, 'profile', 'drafts'), expectedOldPath, expectedPath, failStage },
     )
   }
   async function waitForGate(flag) {
-    await application.evaluate(async (_, flag) => {
-      const deadline = Date.now() + 10000
-      while (!globalThis.__folderRace[flag]) {
-        if (Date.now() > deadline) throw new Error('Missing folder race gate: ' + flag)
-        await new Promise((resolve) => setTimeout(resolve, 10))
-      }
-    }, flag)
+    try {
+      await application.evaluate(async (_, flag) => {
+        const deadline = Date.now() + 10000
+        while (!globalThis.__folderRace[flag]) {
+          if (Date.now() > deadline) throw new Error('Missing folder race gate: ' + flag)
+          await new Promise((resolve) => setTimeout(resolve, 10))
+        }
+      }, flag)
+    } catch (error) {
+      console.error(
+        'Move gate dialog state:',
+        await page.evaluate(() => ({
+          open: !!document.querySelector('dialog.move-note-dialog[open]'),
+          source: document.querySelector('.move-source')?.textContent,
+          error: document.querySelector('#move-error')?.textContent,
+        })),
+      )
+      const expected = await application.evaluate(() => globalThis.__folderRace.expectedPath)
+      console.error(
+        'Move destination state:',
+        expected,
+        await fs.stat(path.dirname(path.dirname(expected))).then(
+          () => 'exists',
+          (e) => e.code,
+        ),
+      )
+      throw error
+    }
   }
   async function typeLate(page, text) {
     await page.bringToFront()
@@ -245,16 +289,42 @@ try {
   // Move to 归档/已整理
   const targetDir = path.join(archive, '已整理')
   const targetNote = path.join(targetDir, 'NoteA.md')
-  await holdMoveAndLateStage()
+  await holdMoveAndLateStage(
+    path.join(sub, 'SubNote.md'),
+    path.join(targetDir, 'Sub', 'SubNote.md'),
+  )
   await input.fill('归档/已整理')
   await dialog.getByRole('button', { name: '保存并移动', exact: true }).click()
   await waitForGate('moveEntered')
   await typeLate(third, '\nLate text survives the old-path stage failure.\n')
+  await waitForGate('oldStageEntered')
   const fourthWindow = await application.browserWindow(fourth)
   await fourthWindow.evaluate((win) => win.destroy())
   await application.evaluate(() => globalThis.__folderRace.releaseMove())
   await waitForGate('stageEntered')
-  await third.waitForSelector('.primary-document .cm-content[contenteditable="false"]')
+  await application.evaluate(() => globalThis.__folderRace.releaseOldStage())
+  await waitForGate('oldStageRejected')
+  // Destroying a different Windows window can change foreground/occlusion state.
+  await third.bringToFront()
+  try {
+    await third.waitForSelector('.primary-document .cm-content[contenteditable="false"]')
+  } catch (error) {
+    console.error(
+      'Handoff view state:',
+      await third.evaluate(() => ({
+        name: document.querySelector('.primary-document .document-name')?.textContent,
+        editable: document
+          .querySelector('.primary-document .cm-content')
+          ?.getAttribute('contenteditable'),
+        visibility: document.visibilityState,
+        focused: document.hasFocus(),
+        status: document.querySelector('.primary-document .save-status')?.textContent,
+        error: document.querySelector('.primary-document .error-banner')?.textContent,
+        tail: document.querySelector('.primary-document .cm-content')?.textContent?.slice(-240),
+      })),
+    )
+    throw error
+  }
   await third.keyboard.press('Control+s')
   assert.ok(
     (await third.locator('.primary-document .cm-content').textContent()).includes(
@@ -329,16 +399,20 @@ try {
   assert.ok(pinText?.includes('已整理'), `Expected updated pin label, got: ${pinText}`)
 
   // A failed new-path draft keeps local text visible; an explicit save can retry it.
-  await holdMoveAndLateStage(true)
   const finalDir = path.join(archive, 'Final')
+  await holdMoveAndLateStage(nextSubNote, path.join(finalDir, 'Sub', 'SubNote.md'), true)
   const secondMove = page.evaluate(
     (source) => window.slipsmd.moveFolder(source, '归档/Final'),
     targetDir,
   )
+  void secondMove.catch((error) => console.error('Direct folder move failed:', error))
   await waitForGate('moveEntered')
   await typeLate(third, '\nKeep this text when the new draft cannot be written.\n')
+  await waitForGate('oldStageEntered')
   await application.evaluate(() => globalThis.__folderRace.releaseMove())
   await waitForGate('stageEntered')
+  await application.evaluate(() => globalThis.__folderRace.releaseOldStage())
+  await waitForGate('oldStageRejected')
   await application.evaluate(() => globalThis.__folderRace.releaseStage())
   await secondMove
   await third.locator('.primary-document .error-banner').waitFor({ state: 'visible' })
@@ -378,9 +452,7 @@ try {
   console.error('Desktop assertion failed:', error)
   throw error
 } finally {
-  if (application) {
-    await application.evaluate(() => globalThis.__folderRace?.restore()).catch(() => {})
-  }
+  await restoreDesktopFixture(application, () => globalThis.__folderRace?.restore())
   await closeDesktopFixture(application, allocatedTemp)
 }
 

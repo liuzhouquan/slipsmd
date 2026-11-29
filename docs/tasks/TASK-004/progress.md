@@ -38,3 +38,9 @@ Windows CI 46167220256 证明前轮 fs.rename 假设错误，原 occupied-target
 - ef3123 两轴复审剩余 P3 临时目录规范化和 P2 ready 后失败 watcher 关闭：三组新夹具保留 allocated 路径、try 内 realpath，夹具与断言使用 canonical；失败清理原分配路径。晚期监听失败立即警告，并在同一结构队列关闭仍属于该实例的 watcher，避免关闭后续新实例。
 - 新即时关闭断言先在 ef3123 构建失败，再在修正构建通过；三组源码经 symlink TMPDIR 全部成功，另对三脚本分别注入 realpath 失败，确认没有遗留分配目录。日志 /tmp/slipsmd-pr6-late-watcher-red.log 与 /tmp/slipsmd-pr6-round3-*-green.log。
 - Windows CI 46170397457 已通过新不覆盖桥与 Windows case 单元检查，随后在 folder 桌面阶段清理 Chromium profile 时 EBUSY；不能据此宣称整组产品断言已通过，finally 可能掩盖原断言。已在三脚本显式记录原错误，并在确认进程退出后，对 fs.rm 的临时锁实施有上限的文件系统清理重试（不重复产品断言、不重跑 CI 来掩盖失败）。新 HEAD 仍需重新完整复审与两平台 CI。
+
+Windows 52d2c3 CI 在 readonly handoff 断言超时后持续停在退出流程，协调者取消 run 46207215067 取回日志（Ubuntu 已通过）。原断言现已显露：等待第三窗口 contenteditable=false；另一窗口销毁会改变 Windows 前台状态，测试在该可见性断言前重新聚焦第三窗口，并保留失败时 DOM／焦点／状态诊断，断言不放宽。同时 Windows 强制退出仅 kill 父进程会留下 Chromium 子进程与锁；清理改为对本夹具 PID 执行系统 taskkill /T /F 并等父退出，新增 Windows-only 真实父子进程检查。最终仍以新 HEAD 两平台完整 CI 为准。
+
+进一步消除测试歧义：旧 fs.mkdir(recovery) 门控不能识别原路径 stage 与新视图 stage。现按主进程 IPC 的原始新路径 candidate 精确门控，保留所有 readonly／立即保存／失败重试断言；缺失 gate 时输出移动对话框错误及目标存在情况。restore 的 CDP 调用加短时限，确保即使调试通道不响应也继续执行有界进程关闭；新增真实子进程验证该路径不会卡住。
+
+原门控也可能在移动失败后由旧请求触发，不能证明 handoff 已开始。测试改为将旧路径 stage 在 grant 前挂起，待移动成功且明确新路径 handoff 到达后，再释放旧请求并断言其拒绝；这样不让本用例的旧路径解析句柄争用 Windows 重命名，且直接验证旧请求失败、新编辑保留。窗口聚焦仅是测试前置条件，不将其当作已确诊根因；Windows 真实结果仍待新 CI。

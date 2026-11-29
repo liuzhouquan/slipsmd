@@ -1,5 +1,25 @@
 import fs from 'node:fs/promises'
 import { once } from 'node:events'
+import { execFile } from 'node:child_process'
+import path from 'node:path'
+
+// Debugger restoration is best effort; it must not prevent process shutdown.
+export async function restoreDesktopFixture(application, restore, timeout = 1000) {
+  if (!application) return
+  let timer
+  try {
+    await Promise.race([
+      application.evaluate(restore),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeout)
+      }),
+    ])
+  } catch {
+    // A failed/disconnected debugger still proceeds to the bounded shutdown below.
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 export async function closeDesktopFixture(application, temp) {
   if (application) {
@@ -15,7 +35,20 @@ export async function closeDesktopFixture(application, temp) {
     } catch {
       if (child.exitCode === null && child.signalCode === null) {
         const exited = once(child, 'exit')
-        child.kill('SIGKILL')
+        if (process.platform === 'win32') {
+          // A parent-only kill leaves Chromium children holding the fixture profile.
+          await new Promise((resolve, reject) => {
+            execFile(
+              path.join(process.env.SystemRoot ?? 'C:\\Windows', 'System32/taskkill.exe'),
+              ['/PID', String(child.pid), '/T', '/F'],
+              { timeout: 5000, windowsHide: true },
+              (error) => {
+                if (error && child.exitCode === null && child.signalCode === null) reject(error)
+                else resolve()
+              },
+            )
+          })
+        } else child.kill('SIGKILL')
         let exitTimer
         try {
           await Promise.race([

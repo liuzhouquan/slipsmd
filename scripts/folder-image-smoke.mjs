@@ -4,7 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import http from 'node:http'
 import assert from 'node:assert/strict'
-import { closeDesktopFixture } from './desktop-fixture.mjs'
+import { closeDesktopFixture, restoreDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
@@ -211,8 +211,7 @@ try {
   console.error('Desktop assertion failed:', error)
   throw error
 } finally {
-  if (application)
-    await application.evaluate(() => globalThis.__imageStage?.restore()).catch(() => {})
+  await restoreDesktopFixture(application, () => globalThis.__imageStage?.restore())
   response?.destroy()
   if (server) {
     server.closeAllConnections()
