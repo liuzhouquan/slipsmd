@@ -296,7 +296,11 @@ try {
   // Attempt moving onto an existing folder: should fail, keep dialog open and preserve input
   await input.fill('已有')
   await dialog.getByRole('button', { name: '保存并移动', exact: true }).click()
-  await dialog.locator('#move-error').waitFor({ state: 'visible' })
+  await page.waitForFunction(() =>
+    document
+      .querySelector('dialog.move-note-dialog[open] #move-error')
+      ?.textContent?.includes('目标已存在'),
+  )
   const errText = await dialog.locator('#move-error').textContent()
   assert.ok(errText?.includes('目标已存在'), `Expected overwrite protection error, got: ${errText}`)
   assert.equal(await input.inputValue(), '已有')
