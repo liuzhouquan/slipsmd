@@ -38,3 +38,5 @@
 
 - moveFolder 返回 `{ path, warning }`；folderRelocated 携带 `{ previous, path }`，活动笔记分别使用 relocated `{ previous, document }` 事件。后续实际引用回写需另立规格。
 - 协调者已授权为不覆盖保证增加小型 Linux 原生工具、Windows 固定 API 桥、构建／打包配置与 README 平台说明。package.json 只增加 native 构建钩子，保留 TASK-002 的 benchmark:ui；不修改其基准脚本／报告或总进度文件。
+
+Windows 主进程目录移动在结构队列内先暂停本应用与源／目标交叠的父／子工作区监听句柄，只执行一次无替换移动；finally 按当前根恢复仍存活窗口的监听。失败时原根恢复、原始移动错误保留；成功后恢复失败返回准确警告。父工作区监听属于合法活动监听，不应被测试误判为子工作区泄漏。

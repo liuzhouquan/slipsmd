@@ -124,10 +124,12 @@ try {
     (root) => document.querySelector('.sidebar > .workspace-heading > span')?.title === root,
     other,
   )
-  const active = await application.evaluate(() =>
-    globalThis.__workspaceGate.records
-      .filter((watcher) => !watcher.closed)
-      .map((watcher) => watcher.__fixtureRoot),
+  const active = await application.evaluate(
+    (_, parent) =>
+      globalThis.__workspaceGate.records
+        .filter((watcher) => !watcher.closed && watcher.__fixtureRoot !== parent)
+        .map((watcher) => watcher.__fixtureRoot),
+    work,
   )
   assert.deepEqual(
     active,
@@ -139,6 +141,16 @@ try {
     'PASS: a workspace switch waits for directory post-state; only its chosen watcher remains',
   )
 
+  // Windows releases related parent handles too; that legitimate workspace
+  // must resume watching while the second window chooses its own root.
+  await page.bringToFront()
+  await fs.writeFile(path.join(work, 'Home.md'), '# Home\n\nParent watcher remains active.\n')
+  await page.waitForFunction(() =>
+    document
+      .querySelector('.primary-document .cm-content')
+      ?.textContent?.includes('Parent watcher remains active.'),
+  )
+  await second.bringToFront()
   await chooseFolder(target)
   await second.waitForFunction(
     (root) => document.querySelector('.sidebar > .workspace-heading > span')?.title === root,
@@ -192,10 +204,12 @@ try {
   )
   assert.equal((await second.evaluate(() => window.slipsmd.refreshWorkspace())).root, failed)
   assert.equal(await fs.readFile(path.join(failed, 'Note.md'), 'utf8'), '# Note\n')
-  const stillActive = await application.evaluate(() =>
-    globalThis.__workspaceGate.records
-      .filter((watcher) => !watcher.closed)
-      .map((watcher) => watcher.__fixtureRoot),
+  const stillActive = await application.evaluate(
+    (_, parent) =>
+      globalThis.__workspaceGate.records
+        .filter((watcher) => !watcher.closed && watcher.__fixtureRoot !== parent)
+        .map((watcher) => watcher.__fixtureRoot),
+    work,
   )
   assert.deepEqual(stillActive, [], 'Failed watcher must be closed')
   console.log(

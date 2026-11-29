@@ -506,60 +506,121 @@ function registerHandlers() {
     const folder = await grantFolder(state, candidate)
     const target = await folderMoveTarget(folder, state.root, destination)
     if (folder === target) return { path: target, warning: null }
-    const moved = await store.relocateFolder(folder, target)
-    invalidateLinks(folder)
-    invalidateLinks(target)
-    let warning: string | null = null
-    for (const current of states.values()) {
-      const nextAllowed = new Set<string>()
-      for (const entry of current.allowed)
-        nextAllowed.add(replaceFolderPrefix(entry, folder, target) ?? entry)
-      current.allowed = nextAllowed
-      if (current.initial)
-        current.initial = replaceFolderPrefix(current.initial, folder, target) ?? current.initial
-      const root = current.root && replaceFolderPrefix(current.root, folder, target)
-      if (root) {
-        try {
-          await watchWorkspace(current, root, true)
-        } catch (error) {
-          current.root = root
-          releaseIndexes()
-          console.error('Move folder watcher:', error)
-          warning = '文件夹已移动，但文件监听未能重建；请重新打开工作区。'
+    const resume = new Set<WindowState>()
+    let paused = false
+    let movedOnDisk = false
+    let result: { path: string; warning: string | null } | undefined
+    try {
+      if (process.platform === 'win32') {
+        // A recursive parent or child watcher can keep directory handles open.
+        // Release only our related handles; never retry or replace the native move.
+        const overlaps = (root: string, candidate: string) => {
+          const a = path.normalize(root).toLowerCase()
+          const b = path.normalize(candidate).toLowerCase()
+          return replaceFolderPrefix(a, b, b) !== null || replaceFolderPrefix(b, a, a) !== null
+        }
+        for (const current of states.values()) {
+          if (
+            !current.root ||
+            !current.watcher ||
+            ![folder, target].some((candidate) => overlaps(current.root!, candidate))
+          )
+            continue
+          const watcher = current.watcher
+          current.watcherAbort?.abort()
+          current.watcher = undefined
+          resume.add(current)
+          paused = true
+          try {
+            await watcher.close()
+          } catch (error) {
+            current.watcher = watcher
+            resume.delete(current)
+            throw new Error('无法暂停文件监听，请重新打开工作区后再移动。', { cause: error })
+          }
         }
       }
-      for (const item of moved) {
-        send(current, {
-          type: 'relocated',
-          previous: item.previous,
-          document: {
-            ...item.document,
-            readOnly: current.win.webContents.id !== item.owner,
-          },
-        })
+      const moved = await store.relocateFolder(folder, target)
+      movedOnDisk = true
+      invalidateLinks(folder)
+      invalidateLinks(target)
+      let warning: string | null = null
+      for (const current of states.values()) {
+        const nextAllowed = new Set<string>()
+        for (const entry of current.allowed)
+          nextAllowed.add(replaceFolderPrefix(entry, folder, target) ?? entry)
+        current.allowed = nextAllowed
+        if (current.initial)
+          current.initial = replaceFolderPrefix(current.initial, folder, target) ?? current.initial
+        const root = current.root && replaceFolderPrefix(current.root, folder, target)
+        if (root) {
+          resume.delete(current)
+          try {
+            await watchWorkspace(current, root, true)
+          } catch (error) {
+            current.root = root
+            releaseIndexes()
+            console.error('Move folder watcher:', error)
+            warning = '文件夹已移动，但文件监听未能重建；请重新打开工作区。'
+          }
+        }
+        for (const item of moved) {
+          send(current, {
+            type: 'relocated',
+            previous: item.previous,
+            document: {
+              ...item.document,
+              readOnly: current.win.webContents.id !== item.owner,
+            },
+          })
+        }
+        send(current, { type: 'folderRelocated', previous: folder, path: target })
       }
-      send(current, { type: 'folderRelocated', previous: folder, path: target })
+      settings.pins = normalizePins(
+        settings.pins.map((pin) => {
+          const updated = replaceFolderPrefix(pin.path, folder, target)
+          return updated ? { ...pin, path: updated, name: path.basename(updated) } : pin
+        }),
+      )
+      settings.recentWorkspaces = [
+        ...new Set(
+          settings.recentWorkspaces.map(
+            (root) => replaceFolderPrefix(root, folder, target) ?? root,
+          ),
+        ),
+      ]
+      broadcast({ type: 'settings', settings })
+      try {
+        await persistSettings()
+      } catch (error) {
+        console.error('Move folder settings:', error)
+        warning = '文件夹已移动，但快捷方式设置保存失败；请重新固定相关入口。'
+      }
+      broadcast({ type: 'filesystem' })
+      result = { path: target, warning }
+      return result
+    } finally {
+      for (const current of resume) {
+        if (
+          current.win.isDestroyed() ||
+          !current.root ||
+          current.watcher ||
+          states.get(current.win.webContents.id) !== current
+        )
+          continue
+        try {
+          await watchWorkspace(current, current.root, movedOnDisk)
+        } catch (error) {
+          console.error('Restore folder watcher:', error)
+          const message = movedOnDisk
+            ? '文件夹已移动，但文件监听未能恢复；请重新打开工作区。'
+            : '文件监听未能恢复；请重新打开工作区。'
+          if (result) result.warning ??= message
+          send(current, { type: 'warning', message })
+        }
+      }
+      if (paused) broadcast({ type: 'filesystem' })
     }
-    settings.pins = normalizePins(
-      settings.pins.map((pin) => {
-        const updated = replaceFolderPrefix(pin.path, folder, target)
-        return updated ? { ...pin, path: updated, name: path.basename(updated) } : pin
-      }),
-    )
-    settings.recentWorkspaces = [
-      ...new Set(
-        settings.recentWorkspaces.map((root) => replaceFolderPrefix(root, folder, target) ?? root),
-      ),
-    ]
-    broadcast({ type: 'settings', settings })
-    try {
-      await persistSettings()
-    } catch (error) {
-      console.error('Move folder settings:', error)
-      warning = '文件夹已移动，但快捷方式设置保存失败；请重新固定相关入口。'
-    }
-    broadcast({ type: 'filesystem' })
-    return { path: target, warning }
   })
   handle('stageDocument', async (state, candidate, text, revision) => {
     assertText(text, 20 * 1024 * 1024)
