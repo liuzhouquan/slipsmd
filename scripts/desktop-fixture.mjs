@@ -38,5 +38,7 @@ export async function closeDesktopFixture(application, temp) {
     if (child.exitCode === null && child.signalCode === null)
       throw new Error('Electron is still running; retained temporary workspace: ' + temp)
   }
-  await fs.rm(temp, { recursive: true, force: true })
+  // Windows may briefly retain a Chromium database lock after the process exits.
+  // Bound retries to filesystem cleanup; never rerun a product assertion.
+  await fs.rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 }

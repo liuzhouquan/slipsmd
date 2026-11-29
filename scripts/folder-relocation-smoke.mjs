@@ -7,139 +7,140 @@ import { closeDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
-const temp = await fs.realpath(
-  await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-relocation-')),
-)
-const work = path.join(temp, 'Workspace')
-const drafts = path.join(work, '写作', '草稿')
-const archive = path.join(work, '归档')
-const existing = path.join(work, '已有')
-
-const home = path.join(work, 'Home.md')
-const noteA = path.join(drafts, 'NoteA.md')
-const originalBytes = Buffer.from(
-  '\uFEFF# Note A\r\n\r\n[Home](../../Home.md)\r\n\r\n[Closed](Closed.md) · [Other](Other.md)\r\n',
-)
-const initialize = async () => {
-  await fs.mkdir(drafts, { recursive: true })
-  await fs.mkdir(archive, { recursive: true })
-  await fs.mkdir(existing, { recursive: true })
-  await fs.writeFile(home, '# Home\n\n[NoteA](写作/草稿/NoteA.md)\n')
-  await fs.writeFile(noteA, originalBytes)
-  await fs.writeFile(
-    path.join(drafts, 'Closed.md'),
-    '# Closed\n\n' +
-      Array.from({ length: 100 }, (_, i) => `Closed paragraph ${i}: remember this place.`).join(
-        '\n\n',
-      ),
-  )
-  await fs.writeFile(path.join(drafts, 'Other.md'), '# Other\n')
-  await fs.writeFile(path.join(drafts, 'OwnerCloses.md'), '# OwnerCloses\n')
-  await fs.mkdir(sub)
-  await fs.writeFile(path.join(sub, 'SubNote.md'), '# SubNote\n\n[Home](Home.md)\n')
-  await fs.writeFile(path.join(sub, 'Home.md'), '# SubHome\n')
-}
-const sub = path.join(drafts, 'Sub')
-
-const env = {
-  ...process.env,
-  SLIPSMD_USER_DATA: path.join(temp, 'profile'),
-  SLIPSMD_WORKSPACE: work,
-  SLIPSMD_OPEN_FILE: noteA,
-}
-delete env.ELECTRON_RUN_AS_NODE
-
-const launchArgs = ['--no-sandbox', ...(packaged ? [] : [root])]
-const executablePath = path.join(
-  root,
-  packaged ? 'dist' : 'node_modules/electron/dist',
-  packaged
-    ? process.platform === 'win32'
-      ? 'win-unpacked/slipsmd.exe'
-      : 'linux-unpacked/slipsmd'
-    : process.platform === 'win32'
-      ? 'electron.exe'
-      : 'electron',
-)
-
+const allocatedTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-relocation-'))
 let application
-const errors = []
-
-async function launchApp(openFile = noteA) {
-  const app = await electron.launch({
-    executablePath,
-    args: launchArgs,
-    env: { ...env, SLIPSMD_OPEN_FILE: openFile },
-    timeout: 60000,
-  })
-  return app
-}
-
-async function holdMoveAndLateStage(failStage = false) {
-  await application.evaluate(
-    async (_, { recovery, failStage }) => {
-      const fs = process.getBuiltinModule('node:fs/promises')
-      const readdir = fs.readdir
-      const mkdir = fs.mkdir
-      const race = {
-        moveEntered: false,
-        stageEntered: false,
-        releaseMove: undefined,
-        releaseStage: undefined,
-      }
-      const moveGate = new Promise((resolve) => (race.releaseMove = resolve))
-      const stageGate = new Promise((resolve) => (race.releaseStage = resolve))
-      fs.readdir = async (candidate, ...args) => {
-        if (candidate === recovery && !race.moveEntered) {
-          race.moveEntered = true
-          await moveGate
-        }
-        return readdir(candidate, ...args)
-      }
-      fs.mkdir = async (candidate, ...args) => {
-        if (candidate === recovery) {
-          race.stageEntered = true
-          await stageGate
-          if (failStage)
-            throw Object.assign(new Error('Late-stage test: permission denied'), { code: 'EACCES' })
-        }
-        return mkdir(candidate, ...args)
-      }
-      race.restore = () => {
-        race.releaseMove()
-        race.releaseStage()
-        fs.readdir = readdir
-        fs.mkdir = mkdir
-      }
-      globalThis.__folderRace = race
-    },
-    { recovery: path.join(temp, 'profile', 'drafts'), failStage },
-  )
-}
-async function waitForGate(flag) {
-  await application.evaluate(async (_, flag) => {
-    const deadline = Date.now() + 10000
-    while (!globalThis.__folderRace[flag]) {
-      if (Date.now() > deadline) throw new Error('Missing folder race gate: ' + flag)
-      await new Promise((resolve) => setTimeout(resolve, 10))
-    }
-  }, flag)
-}
-async function typeLate(page, text) {
-  await page.bringToFront()
-  await page.locator('.primary-document .cm-content').click()
-  await page.keyboard.press('Control+End')
-  await page.keyboard.insertText(text)
-}
-async function expectDiskText(file, text) {
-  const deadline = Date.now() + 10000
-  while (!(await fs.readFile(file, 'utf8')).includes(text)) {
-    if (Date.now() > deadline) assert.fail('Missing saved text: ' + text)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-}
-
 try {
+  const temp = await fs.realpath(allocatedTemp)
+  const work = path.join(temp, 'Workspace')
+  const drafts = path.join(work, '写作', '草稿')
+  const archive = path.join(work, '归档')
+  const existing = path.join(work, '已有')
+
+  const home = path.join(work, 'Home.md')
+  const noteA = path.join(drafts, 'NoteA.md')
+  const originalBytes = Buffer.from(
+    '\uFEFF# Note A\r\n\r\n[Home](../../Home.md)\r\n\r\n[Closed](Closed.md) · [Other](Other.md)\r\n',
+  )
+  const initialize = async () => {
+    await fs.mkdir(drafts, { recursive: true })
+    await fs.mkdir(archive, { recursive: true })
+    await fs.mkdir(existing, { recursive: true })
+    await fs.writeFile(home, '# Home\n\n[NoteA](写作/草稿/NoteA.md)\n')
+    await fs.writeFile(noteA, originalBytes)
+    await fs.writeFile(
+      path.join(drafts, 'Closed.md'),
+      '# Closed\n\n' +
+        Array.from({ length: 100 }, (_, i) => `Closed paragraph ${i}: remember this place.`).join(
+          '\n\n',
+        ),
+    )
+    await fs.writeFile(path.join(drafts, 'Other.md'), '# Other\n')
+    await fs.writeFile(path.join(drafts, 'OwnerCloses.md'), '# OwnerCloses\n')
+    await fs.mkdir(sub)
+    await fs.writeFile(path.join(sub, 'SubNote.md'), '# SubNote\n\n[Home](Home.md)\n')
+    await fs.writeFile(path.join(sub, 'Home.md'), '# SubHome\n')
+  }
+  const sub = path.join(drafts, 'Sub')
+
+  const env = {
+    ...process.env,
+    SLIPSMD_USER_DATA: path.join(temp, 'profile'),
+    SLIPSMD_WORKSPACE: work,
+    SLIPSMD_OPEN_FILE: noteA,
+  }
+  delete env.ELECTRON_RUN_AS_NODE
+
+  const launchArgs = ['--no-sandbox', ...(packaged ? [] : [root])]
+  const executablePath = path.join(
+    root,
+    packaged ? 'dist' : 'node_modules/electron/dist',
+    packaged
+      ? process.platform === 'win32'
+        ? 'win-unpacked/slipsmd.exe'
+        : 'linux-unpacked/slipsmd'
+      : process.platform === 'win32'
+        ? 'electron.exe'
+        : 'electron',
+  )
+
+  const errors = []
+
+  async function launchApp(openFile = noteA) {
+    const app = await electron.launch({
+      executablePath,
+      args: launchArgs,
+      env: { ...env, SLIPSMD_OPEN_FILE: openFile },
+      timeout: 60000,
+    })
+    return app
+  }
+
+  async function holdMoveAndLateStage(failStage = false) {
+    await application.evaluate(
+      async (_, { recovery, failStage }) => {
+        const fs = process.getBuiltinModule('node:fs/promises')
+        const readdir = fs.readdir
+        const mkdir = fs.mkdir
+        const race = {
+          moveEntered: false,
+          stageEntered: false,
+          releaseMove: undefined,
+          releaseStage: undefined,
+        }
+        const moveGate = new Promise((resolve) => (race.releaseMove = resolve))
+        const stageGate = new Promise((resolve) => (race.releaseStage = resolve))
+        fs.readdir = async (candidate, ...args) => {
+          if (candidate === recovery && !race.moveEntered) {
+            race.moveEntered = true
+            await moveGate
+          }
+          return readdir(candidate, ...args)
+        }
+        fs.mkdir = async (candidate, ...args) => {
+          if (candidate === recovery) {
+            race.stageEntered = true
+            await stageGate
+            if (failStage)
+              throw Object.assign(new Error('Late-stage test: permission denied'), {
+                code: 'EACCES',
+              })
+          }
+          return mkdir(candidate, ...args)
+        }
+        race.restore = () => {
+          race.releaseMove()
+          race.releaseStage()
+          fs.readdir = readdir
+          fs.mkdir = mkdir
+        }
+        globalThis.__folderRace = race
+      },
+      { recovery: path.join(temp, 'profile', 'drafts'), failStage },
+    )
+  }
+  async function waitForGate(flag) {
+    await application.evaluate(async (_, flag) => {
+      const deadline = Date.now() + 10000
+      while (!globalThis.__folderRace[flag]) {
+        if (Date.now() > deadline) throw new Error('Missing folder race gate: ' + flag)
+        await new Promise((resolve) => setTimeout(resolve, 10))
+      }
+    }, flag)
+  }
+  async function typeLate(page, text) {
+    await page.bringToFront()
+    await page.locator('.primary-document .cm-content').click()
+    await page.keyboard.press('Control+End')
+    await page.keyboard.insertText(text)
+  }
+  async function expectDiskText(file, text) {
+    const deadline = Date.now() + 10000
+    while (!(await fs.readFile(file, 'utf8')).includes(text)) {
+      if (Date.now() > deadline) assert.fail('Missing saved text: ' + text)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+
   await initialize()
   application = await launchApp()
   const page = await application.firstWindow()
@@ -372,11 +373,15 @@ try {
   console.log(
     'PASS: folder move preserves late edits, gated saves, failed drafts, closed history, nested workspaces, watchers, indexes, and pins',
   )
+} catch (error) {
+  // Preserve the original assertion if teardown also fails.
+  console.error('Desktop assertion failed:', error)
+  throw error
 } finally {
   if (application) {
     await application.evaluate(() => globalThis.__folderRace?.restore()).catch(() => {})
   }
-  await closeDesktopFixture(application, temp)
+  await closeDesktopFixture(application, allocatedTemp)
 }
 
 async function expectPathMissing(p) {

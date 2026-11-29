@@ -200,6 +200,7 @@ async function watchWorkspace(state: WindowState, canonical: string, afterMove =
         .some((part) => part.startsWith('.') || excluded.has(part)),
   })
   state.watcher = watcher
+  let initialized = false
   watcher.on('all', (_event, file) => {
     if (_event.endsWith('Dir') || /\.(md|markdown)$/i.test(file)) invalidateLinks(file)
     clearTimeout(timer)
@@ -207,16 +208,26 @@ async function watchWorkspace(state: WindowState, canonical: string, afterMove =
   })
   watcher.on('error', (error) => {
     console.error('Workspace watcher:', (error as Error).message)
-    if (state.watcher === watcher)
+    if (state.watcher === watcher) {
       send(state, {
         type: 'warning',
         message: afterMove
           ? '文件夹已移动，但文件监听失败；请重新打开工作区。'
           : '工作区文件监听失败；请重新打开工作区。',
       })
+      if (initialized) {
+        clearTimeout(timer)
+        void enqueueStructure(async () => {
+          if (state.watcher !== watcher) return
+          state.watcher = undefined
+          await watcher.close()
+        }).catch((closeError) => console.error('Close failed watcher:', closeError))
+      }
+    }
   })
   try {
     await waitForWatcherReady(watcher, abort.signal)
+    initialized = true
   } catch (error) {
     if (state.watcher === watcher) state.watcher = undefined
     throw error

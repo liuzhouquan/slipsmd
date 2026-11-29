@@ -32,3 +32,9 @@ Windows CI 46167220256 证明前轮 fs.rename 假设错误，原 occupied-target
 - 最后 Windows-only 大小写保守保护在本轮打包验证后补齐，并重跑格式／类型／全部单元；没有再重复等价 Linux 打包流程。它仍须最终 Windows CI 及两轴完整复审。
 
 /tmp 日志仅是本机交接线索，跨机器以提交、PR 评论和后续 CI 为证据。Xvfb :97（PID 3165008）保留供协调者复查／停止，无本任务测试或 Electron 进程遗留。真实引用回写／撤回仍未实现，版本保持 alpha.9，不发布新二进制版本。
+
+## 最终协调者复审修正
+
+- ef3123 两轴复审剩余 P3 临时目录规范化和 P2 ready 后失败 watcher 关闭：三组新夹具保留 allocated 路径、try 内 realpath，夹具与断言使用 canonical；失败清理原分配路径。晚期监听失败立即警告，并在同一结构队列关闭仍属于该实例的 watcher，避免关闭后续新实例。
+- 新即时关闭断言先在 ef3123 构建失败，再在修正构建通过；三组源码经 symlink TMPDIR 全部成功，另对三脚本分别注入 realpath 失败，确认没有遗留分配目录。日志 /tmp/slipsmd-pr6-late-watcher-red.log 与 /tmp/slipsmd-pr6-round3-*-green.log。
+- Windows CI 46170397457 已通过新不覆盖桥与 Windows case 单元检查，随后在 folder 桌面阶段清理 Chromium profile 时 EBUSY；不能据此宣称整组产品断言已通过，finally 可能掩盖原断言。已在三脚本显式记录原错误，并在确认进程退出后，对 fs.rm 的临时锁实施有上限的文件系统清理重试（不重复产品断言、不重跑 CI 来掩盖失败）。新 HEAD 仍需重新完整复审与两平台 CI。

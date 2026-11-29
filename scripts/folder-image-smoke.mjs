@@ -8,45 +8,46 @@ import { closeDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
-const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-image-'))
-const work = path.join(temp, 'Workspace')
-const source = path.join(work, 'Source')
-const note = path.join(source, 'Note.md')
-const profile = path.join(temp, 'profile')
-const png =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxioAAAAASUVORK5CYII='
+const allocatedTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-image-'))
 let application
 let server
 let response
-let requestArrived
-let uploadFile
-const request = new Promise((resolve) => (requestArrived = resolve))
-
-async function diskContains(file, text) {
-  const deadline = Date.now() + 10000
-  while (!(await fs.readFile(file, 'utf8')).includes(text)) {
-    if (Date.now() > deadline) assert.fail('Missing disk text: ' + text)
-    await new Promise((resolve) => setTimeout(resolve, 20))
-  }
-}
-async function paste(page) {
-  await page.locator('.primary-document .cm-content').click()
-  await page.keyboard.press('Control+End')
-  await page.evaluate((data) => {
-    const transfer = new DataTransfer()
-    transfer.items.add(
-      new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], 'image.png', {
-        type: 'image/png',
-      }),
-    )
-    document
-      .querySelector('.primary-document .cm-content')
-      .dispatchEvent(
-        new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }),
-      )
-  }, png)
-}
 try {
+  const temp = await fs.realpath(allocatedTemp)
+  const work = path.join(temp, 'Workspace')
+  const source = path.join(work, 'Source')
+  const note = path.join(source, 'Note.md')
+  const profile = path.join(temp, 'profile')
+  const png =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jxioAAAAASUVORK5CYII='
+  let requestArrived
+  let uploadFile
+  const request = new Promise((resolve) => (requestArrived = resolve))
+
+  async function diskContains(file, text) {
+    const deadline = Date.now() + 10000
+    while (!(await fs.readFile(file, 'utf8')).includes(text)) {
+      if (Date.now() > deadline) assert.fail('Missing disk text: ' + text)
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+  }
+  async function paste(page) {
+    await page.locator('.primary-document .cm-content').click()
+    await page.keyboard.press('Control+End')
+    await page.evaluate((data) => {
+      const transfer = new DataTransfer()
+      transfer.items.add(
+        new File([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], 'image.png', {
+          type: 'image/png',
+        }),
+      )
+      document
+        .querySelector('.primary-document .cm-content')
+        .dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }),
+        )
+    }, png)
+  }
   await fs.mkdir(source, { recursive: true })
   await fs.writeFile(note, '# Note\n\nImages keep their operation alive.\n')
   server = http.createServer(async (req, res) => {
@@ -205,6 +206,10 @@ try {
   console.log(
     'PASS: slow PicGo and URL stage protect source and original image; completed content moves normally',
   )
+} catch (error) {
+  // Preserve the original assertion if teardown also fails.
+  console.error('Desktop assertion failed:', error)
+  throw error
 } finally {
   if (application)
     await application.evaluate(() => globalThis.__imageStage?.restore()).catch(() => {})
@@ -213,5 +218,5 @@ try {
     server.closeAllConnections()
     await new Promise((resolve) => server.close(resolve))
   }
-  await closeDesktopFixture(application, temp)
+  await closeDesktopFixture(application, allocatedTemp)
 }

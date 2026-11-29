@@ -7,13 +7,14 @@ import { closeDesktopFixture } from './desktop-fixture.mjs'
 
 const root = path.resolve('.')
 const packaged = process.argv.includes('--packaged')
-const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-watch-'))
-const work = path.join(temp, 'Workspace')
-const source = path.join(work, 'Source')
-const other = path.join(temp, 'Other')
-const target = path.join(work, 'Target')
+const allocatedTemp = await fs.mkdtemp(path.join(os.tmpdir(), 'slipsmd-folder-watch-'))
 let application
 try {
+  const temp = await fs.realpath(allocatedTemp)
+  const work = path.join(temp, 'Workspace')
+  const source = path.join(work, 'Source')
+  const other = path.join(temp, 'Other')
+  const target = path.join(work, 'Target')
   await fs.mkdir(source, { recursive: true })
   await fs.mkdir(other)
   await fs.writeFile(path.join(work, 'Home.md'), '# Home\n')
@@ -158,6 +159,23 @@ try {
   await second.waitForFunction(() =>
     document.body.textContent?.includes('文件夹已移动，但文件监听失败'),
   )
+  const lateWatcherClosed = await application.evaluate(async (_, root) => {
+    const deadline = Date.now() + 3000
+    while (
+      globalThis.__workspaceGate.records.some(
+        (watcher) => !watcher.closed && watcher.__fixtureRoot === root,
+      )
+    ) {
+      if (Date.now() > deadline) return false
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    return true
+  }, renamed)
+  assert.equal(
+    lateWatcherClosed,
+    true,
+    'A failed ready watcher must close before another operation',
+  )
   assert.equal((await second.evaluate(() => window.slipsmd.refreshWorkspace())).root, renamed)
 
   const failed = path.join(work, 'FailedWatch')
@@ -183,8 +201,12 @@ try {
   console.log(
     'PASS: early and late asynchronous watcher failures report the completed move and preserve paths/data',
   )
+} catch (error) {
+  // Preserve the original assertion if teardown also fails.
+  console.error('Desktop assertion failed:', error)
+  throw error
 } finally {
   if (application)
     await application.evaluate(() => globalThis.__workspaceGate?.restore()).catch(() => {})
-  await closeDesktopFixture(application, temp)
+  await closeDesktopFixture(application, allocatedTemp)
 }
